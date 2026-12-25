@@ -5,54 +5,741 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>NodeBridge</title>
 <style>
-  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 16px; color: #1f2430; }
-  h1 { font-size: 18px; margin: 0 0 4px; }
-  p.hint { color: #5b6474; font-size: 13px; margin: 0 0 12px; }
-  label { font-size: 13px; }
-  input[type="text"] { width: 340px; max-width: 90vw; padding: 6px 8px; margin: 0 8px 0 4px; }
-  button { padding: 6px 14px; cursor: pointer; }
-  pre { background: #10131a; color: #d6deeb; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; min-height: 120px; }
-  .ok { color: #1a7f37; } .bad { color: #cf222e; }
+  :root { --border:#d8dee9; --muted:#5b6474; --accent:#2563eb; --danger:#cf222e; --ok:#1a7f37; }
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 16px; color: #1f2430; font-size: 14px; }
+  h1 { font-size: 20px; margin: 0 0 2px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  h3 { font-size: 14px; margin: 16px 0 6px; }
+  .hint { color: var(--muted); font-size: 12px; margin: 2px 0 10px; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:12px; background:#eef2f7; margin-right:6px; }
+  .badge.ok { background:#e6f4ea; color:var(--ok); } .badge.bad { background:#fdecec; color:var(--danger); }
+  button { padding: 5px 12px; cursor: pointer; border:1px solid var(--border); border-radius:6px; background:#f7f9fc; font-size:13px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color:#fff; }
+  button.danger { color: var(--danger); }
+  button:disabled { opacity:.5; cursor:wait; }
+  input[type="text"], input[type="number"], select, textarea { padding: 5px 8px; border:1px solid var(--border); border-radius:6px; font-size:13px; }
+  textarea { width: 100%; box-sizing: border-box; font-family: ui-monospace, monospace; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border-bottom: 1px solid var(--border); padding: 7px 8px; text-align: left; vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .row-actions button { margin: 1px 2px 1px 0; padding: 3px 9px; font-size: 12px; }
+  .cfg-panel { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 8px 0; }
+  .field-grid { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:end; }
+  .field { display:flex; flex-direction:column; gap:3px; font-size:12px; color:var(--muted); }
+  .field input { width: 130px; }
+  .field input.port { width: 76px; }
+  .proto-checks { display:flex; flex-wrap:wrap; gap:4px 14px; margin: 8px 0; }
+  .proto-checks label { font-size: 13px; color: inherit; }
+  pre.out { background: #10131a; color: #d6deeb; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; min-height: 60px; white-space: pre-wrap; word-break: break-all; }
+  .err { color: var(--danger); } .ok-text { color: var(--ok); }
+  details { margin: 6px 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  .module-grid { display:flex; flex-wrap:wrap; gap:4px 14px; }
+  .module-grid label { font-size: 13px; }
+  .sub-link { font-family: ui-monospace, monospace; font-size: 12px; word-break: break-all; }
+  .kv-row { display:flex; gap:8px; align-items:start; margin:6px 0; flex-wrap:wrap; }
+  .kv-row textarea.content { flex:1; min-width:300px; height:74px; }
 </style>
 </head>
 <body>
-<h1>NodeBridge <span id="ver"></span></h1>
-<p class="hint">Spike 自检页：对指定 Komari 节点依次执行 exec、写文件、读文件、删文件，并报告每一步结果。</p>
-<div>
-  <label>节点 UUID <input type="text" id="uuid" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" /></label>
-  <button id="run">运行自检</button>
+<h1>NodeBridge <span id="ver" class="hint"></span></h1>
+<p class="hint" id="badges"></p>
+
+<h2>订阅链接</h2>
+<p class="hint">Token 在「插件设置」中配置（高级管理 → 插件 → NodeBridge 配置）。把下面的 <code>&lt;Token&gt;</code> 换成你设置的 token 后导入客户端。</p>
+<div id="sub-links" class="sub-link"></div>
+
+<h2>节点（Komari 客户端）</h2>
+<p class="hint">角色：未纳管 = 仅探针监控；直连 = 中转节点；落地 = 落地节点（订阅中经中转拨号）。只有直连/落地节点会安装并部署 sing-box。「接管 nodectl」会读取该机旧 <code>protocols.json</code> 复用端口与密钥（先停掉旧 nodectl-agent 服务再部署接管）。</p>
+<div class="kv-row">
+  <span>卸载模式</span>
+  <select id="remove-mode">
+    <option value="keep">仅停用服务（保留文件）</option>
+    <option value="clean">彻底清除（停用并删 /var/lib/nodebridge）</option>
+  </select>
 </div>
-<p id="status"></p>
-<pre id="out">尚未运行。</pre>
+<table>
+  <thead><tr><th style="width:23%">节点</th><th style="width:11%">角色</th><th>操作</th></tr></thead>
+  <tbody id="node-rows"><tr><td colspan="3">加载中…</td></tr></tbody>
+</table>
+<pre class="out" id="node-output">部署/探测输出将显示在这里。</pre>
+
+<h3>协议配置</h3>
+<p class="hint">在上表点「配置」展开对应节点的面板：勾选要启用的协议、端口与 SNI；密钥输入框留空 = 保持现有值（新节点留空 = 服务端自动生成）。改完点「保存配置」。</p>
+<div id="node-cfg-panels"></div>
+
+<h2>机场订阅</h2>
+<div class="kv-row">
+  <input type="text" id="airport-name" placeholder="名称（可空，自动识别）" style="width:180px" />
+  <input type="text" id="airport-url" placeholder="订阅链接" style="flex:1; min-width:260px" />
+  <button class="primary" id="airport-add">添加并同步</button>
+</div>
+<div id="airport-list"></div>
+
+<h2>自定义节点</h2>
+<p class="hint">每行一个分享链接（vmess://、vless://、ss:// 等）。</p>
+<textarea id="custom-links" rows="3" placeholder="ss://...#名称"></textarea>
+<div class="kv-row">
+  <select id="custom-role">
+    <option value="1">直连</option>
+    <option value="2">落地</option>
+    <option value="0">屏蔽</option>
+  </select>
+  <button class="primary" id="custom-add">添加</button>
+</div>
+<div id="custom-list"></div>
+
+<h2>Clash 分流</h2>
+<div id="clash-presets" class="kv-row"></div>
+<h3>内置/自定义模块</h3>
+<div id="clash-modules" class="module-grid"></div>
+<h3>自定义分流组</h3>
+<div id="clash-custom-modules"></div>
+<button id="clash-custom-module-add">＋ 添加自定义模块</button>
+<h3>自定义代理组（域名/IP → 组）</h3>
+<div id="clash-proxy-rules"></div>
+<button id="clash-proxy-rule-add">＋ 添加代理组</button>
+<h3>自定义直连规则</h3>
+<p class="hint">一行一条：域名、IP/CIDR 或完整 Clash 规则（带逗号的行原样透传）。</p>
+<div class="kv-row">
+  <span>图标（emoji 或 URL）</span>
+  <input type="text" id="clash-direct-icon" style="width:90px" />
+</div>
+<textarea id="clash-direct-rules" rows="4"></textarea>
+<div class="kv-row"><button class="primary" id="clash-save">保存分流设置</button><span id="clash-status"></span></div>
+
+<h2>设置</h2>
+<div class="field-grid">
+  <label class="field">IP 策略
+    <select id="set-ip-strategy">
+      <option value="ipv4_prefer">优先 IPv4</option>
+      <option value="ipv6_prefer">优先 IPv6</option>
+      <option value="ipv4_only">仅 IPv4</option>
+      <option value="ipv6_only">仅 IPv6</option>
+      <option value="dual_stack">双栈（生成两个节点）</option>
+    </select>
+  </label>
+  <label class="field">节点名加国旗 <input type="checkbox" id="set-use-flag" /></label>
+  <label class="field">剔除机场无效节点 <input type="checkbox" id="set-filter-invalid" /></label>
+  <label class="field">订阅名称 <input type="text" id="set-sub-name" /></label>
+  <label class="field">代理更新间隔(秒) <input type="number" id="set-proxies-interval" /></label>
+  <label class="field">规则更新间隔(秒) <input type="number" id="set-rules-interval" /></label>
+  <label class="field">公共规则集间隔(秒) <input type="number" id="set-public-rules-interval" /></label>
+  <button class="primary" id="settings-save">保存设置</button>
+  <span id="settings-status"></span>
+</div>
+
+<h2>状态诊断（Spike 自检）</h2>
+<p class="hint">对指定节点依次执行 exec、写文件、读文件、删文件，验证插件对 agent 的控制通道。</p>
+<div class="kv-row">
+  <input type="text" id="spike-uuid" placeholder="节点 UUID" style="width:340px" />
+  <button id="spike-run">运行自检</button>
+</div>
+<pre class="out" id="spike-output">尚未运行。</pre>
+
 <script>
-  const out = document.getElementById('out');
-  const status = document.getElementById('status');
-  async function getJson(url) {
-    const resp = await fetch(url, { credentials: 'same-origin' });
-    const text = await resp.text();
-    try { return { status: resp.status, body: JSON.parse(text) }; }
-    catch { return { status: resp.status, body: text }; }
+const $ = (id) => document.getElementById(id);
+const ALL_PROTOCOLS = ["ss","hy2","tuic","reality","socks5","trojan","anytls","vmess_tcp","vmess_ws","vmess_http","vmess_quic","vmess_wst","vmess_hut","vless_wst","vless_hut","trojan_wst","trojan_hut"];
+const DEFAULT_PORTS = {ss:20001,hy2:20002,tuic:20003,reality:20004,socks5:20005,trojan:20006,vmess_tcp:20008,vmess_ws:20009,vmess_http:20010,vmess_quic:20011,vmess_wst:20012,vmess_hut:20014,vless_wst:20015,vless_hut:20017,trojan_wst:20018,trojan_hut:20020,anytls:20021};
+const SINGLES = [
+  ["ss","SS"],["hy2","Hysteria2"],["tuic","TUIC"],["reality","VLESS Reality"],
+  ["socks5","SOCKS5"],["trojan","Trojan"],["anytls","AnyTLS"],
+];
+let S = null;          // /admin/state
+let CLASH = null;      // /admin/clash
+let customModulesDraft = [];
+let proxyRulesDraft = [];
+
+async function api(path, options) {
+  const resp = await fetch(path, Object.assign({ credentials: "same-origin" }, options || {}));
+  const text = await resp.text();
+  let body;
+  try { body = JSON.parse(text); } catch { body = { error: text }; }
+  if (resp.status >= 400) throw new Error(body.error || ("HTTP " + resp.status));
+  return body;
+}
+function postJson(path, payload) {
+  return api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+}
+function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function fmtBytes(n) {
+  if (!n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0; let v = Number(n);
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return v.toFixed(i === 0 ? 0 : 2) + " " + units[i];
+}
+function nodeOut(text) { $("node-output").textContent = text; }
+function setBusy(btn, busy, label) {
+  if (btn.dataset.label === undefined) btn.dataset.label = btn.textContent;
+  btn.disabled = busy;
+  btn.textContent = busy ? (label || "处理中…") : btn.dataset.label;
+}
+
+function defaultProtocols() {
+  return {
+    host_suffix: "", custom_ip: "", tls_transport_path: "/ray",
+    enabled_protocols: { reality: true, hy2: true, ss: true },
+    ss: { port: DEFAULT_PORTS.ss, method: "2022-blake3-aes-128-gcm", password: "" },
+    hy2: { port: DEFAULT_PORTS.hy2, password: "", sni: "www.bing.com" },
+    tuic: { port: DEFAULT_PORTS.tuic, uuid: "", password: "", sni: "www.bing.com" },
+    reality: { port: DEFAULT_PORTS.reality, uuid: "", private_key: "", public_key: "", short_id: "", sni: "www.bing.com" },
+    socks5: { port: DEFAULT_PORTS.socks5, username: "", password: "" },
+    trojan: { port: DEFAULT_PORTS.trojan, password: "", sni: "www.bing.com" },
+    anytls: { port: DEFAULT_PORTS.anytls, password: "", sni: "addons.mozilla.org" },
+    vmess: { uuid: "", tcp_port: DEFAULT_PORTS.vmess_tcp, ws_port: DEFAULT_PORTS.vmess_ws, http_port: DEFAULT_PORTS.vmess_http, quic_port: DEFAULT_PORTS.vmess_quic, wst_port: DEFAULT_PORTS.vmess_wst, hut_port: DEFAULT_PORTS.vmess_hut, tls_sni: "www.bing.com" },
+    vless_tls: { uuid: "", wst_port: DEFAULT_PORTS.vless_wst, hut_port: DEFAULT_PORTS.vless_hut, tls_sni: "www.bing.com" },
+    trojan_tls: { password: "", wst_port: DEFAULT_PORTS.trojan_wst, hut_port: DEFAULT_PORTS.trojan_hut, tls_sni: "www.bing.com" },
+  };
+}
+
+function savedNode(uuid) {
+  return S && S.nodes ? S.nodes.find((n) => n.uuid === uuid) : undefined;
+}
+
+async function reload() {
+  S = await api("/nodebridge/admin/state");
+  CLASH = await api("/nodebridge/admin/clash");
+  renderAll();
+}
+
+function renderAll() {
+  $("ver").textContent = "v" + (S.version || "");
+  $("badges").innerHTML =
+    '<span class="badge ' + (S.storageOk ? "ok" : "bad") + '">状态存储 ' + (S.storageOk ? "正常" : "不可用（内存模式）") + "</span>" +
+    '<span class="badge">已纳管 ' + S.nodes.filter((n) => n.role !== 0).length + " 台</span>";
+  const origin = location.origin;
+  const paths = [
+    ["Clash 订阅（完整配置）", "/nodebridge/sub/clash?token=<Token>"],
+    ["直连代理列表", "/nodebridge/sub/raw/1?token=<Token>"],
+    ["落地代理列表", "/nodebridge/sub/raw/2?token=<Token>"],
+    ["V2Ray Base64", "/nodebridge/sub/v2ray?token=<Token>"],
+  ];
+  $("sub-links").innerHTML = paths.map(([label, p]) =>
+    "<div>" + esc(label) + "：<br>" + esc(origin + p) + "</div>").join("");
+  renderNodes();
+  renderAirports();
+  renderCustomNodes();
+  renderClash();
+  renderSettings();
+}
+
+// ---------------- 节点 ----------------
+
+function renderNodes() {
+  const tbody = $("node-rows");
+  if (!S.clients.length) {
+    tbody.innerHTML = '<tr><td colspan="3">Komari 暂无客户端</td></tr>';
+    return;
   }
-  getJson('/nodebridge/health').then(({ body }) => {
-    if (body && typeof body === 'object') {
-      document.getElementById('ver').textContent = body.version || '';
+  tbody.innerHTML = S.clients.map((c) => {
+    const saved = savedNode(c.uuid);
+    const role = saved ? saved.role : 0;
+    const deployed = saved && saved.deployed;
+    const statusLine = deployed && deployed.lastError
+      ? '<div class="err">上次部署失败：' + esc(String(deployed.lastError).slice(-120)) + "</div>"
+      : deployed && deployed.lastDeployAt
+        ? '<div class="ok-text">已部署 ' + esc(deployed.lastDeployAt) + (deployed.binaryVersion ? " · " + esc(deployed.binaryVersion) : "") + "</div>"
+        : "";
+    return '<tr data-uuid="' + esc(c.uuid) + '">' +
+      "<td><strong>" + esc(c.region || "") + " " + esc(c.name) + "</strong><br>" +
+        '<span class="hint">' + esc(c.ipv4 || "-") + (c.ipv6 ? " · " + esc(c.ipv6) : "") + "</span>" + statusLine + "</td>" +
+      '<td><select class="role-select">' +
+        '<option value="0"' + (role === 0 ? " selected" : "") + ">未纳管</option>" +
+        '<option value="1"' + (role === 1 ? " selected" : "") + ">直连</option>" +
+        '<option value="2"' + (role === 2 ? " selected" : "") + ">落地</option>" +
+      "</select></td>" +
+      '<td class="row-actions">' +
+        '<button data-act="cfg">配置</button>' +
+        '<button data-act="probe">探测</button>' +
+        '<button data-act="install">安装 sing-box</button>' +
+        '<button data-act="deploy">部署</button>' +
+        '<button data-act="status">状态</button>' +
+        '<button data-act="adopt">接管 nodectl</button>' +
+        '<button data-act="reset">重置链接</button>' +
+        '<button data-act="remove" class="danger">卸载</button>' +
+      "</td></tr>";
+  }).join("");
+
+  tbody.querySelectorAll("tr[data-uuid]").forEach((tr) => {
+    const uuid = tr.dataset.uuid;
+    const roleSelect = tr.querySelector(".role-select");
+    roleSelect.addEventListener("change", async () => {
+      try {
+        await postJson("/nodebridge/admin/node/config", { uuid, role: Number(roleSelect.value) });
+        await reload();
+      } catch (err) { nodeOut("设置角色失败: " + err.message); }
+    });
+    tr.querySelectorAll("button[data-act]").forEach((btn) => {
+      btn.addEventListener("click", () => nodeAction(uuid, btn.dataset.act, btn, roleSelect));
+    });
+  });
+}
+
+async function nodeAction(uuid, act, btn, roleSelect) {
+  const client = S.clients.find((c) => c.uuid === uuid);
+  const label = client ? (client.name || uuid.slice(0, 8)) : uuid;
+  try {
+    if (act === "cfg") { toggleNodeCfg(uuid); return; }
+    if (act === "probe") {
+      setBusy(btn, true, "探测中…");
+      const r = await postJson("/nodebridge/admin/deploy/probe", { uuid });
+      nodeOut("[" + label + "] 探测\n" + JSON.stringify(r.probe, null, 2) + "\n" + (r.output || ""));
+      return;
     }
-  }).catch(() => {});
-  document.getElementById('run').addEventListener('click', async () => {
-    const uuid = document.getElementById('uuid').value.trim();
-    if (!uuid) { status.innerHTML = '<span class="bad">请先填写节点 UUID</span>'; return; }
-    status.textContent = '运行中…';
+    if (act === "install") {
+      if (!confirm("在 " + label + " 上下载并安装 sing-box？（只装内核，不写配置）")) return;
+      setBusy(btn, true, "下发中…");
+      const r = await postJson("/nodebridge/admin/deploy/install", { uuid });
+      nodeOut("[" + label + "] 安装任务已下发 taskId=" + (r.taskId || "?") + "，轮询中…");
+      await pollTask(r.taskId, uuid, label);
+      return;
+    }
+    if (act === "deploy") {
+      if (!confirm("把当前配置部署到 " + label + " 并重启 sing-box？")) return;
+      setBusy(btn, true, "部署中…");
+      const r = await postJson("/nodebridge/admin/deploy", { uuid });
+      nodeOut("[" + label + "] 部署 " + (r.ok ? "成功" : "失败") + "\n" + (r.output || JSON.stringify(r.deploy || {})));
+      return;
+    }
+    if (act === "status") {
+      setBusy(btn, true, "查询中…");
+      const r = await postJson("/nodebridge/admin/deploy/status", { uuid });
+      nodeOut("[" + label + "] 状态\n" + JSON.stringify(r.status, null, 2));
+      return;
+    }
+    if (act === "adopt") {
+      if (!confirm("从 " + label + " 读取 /var/lib/nodectl-agent/protocols.json 接管配置？（保留原端口与密钥；部署前请先停掉该机 nodectl-agent 服务）")) return;
+      setBusy(btn, true, "接管中…");
+      const r = await postJson("/nodebridge/admin/node/adopt", { uuid, role: Number(roleSelect.value) });
+      nodeOut("[" + label + "] 接管完成，已启用协议: " + (r.enabledProtocols || []).join(", "));
+      await reload();
+      return;
+    }
+    if (act === "reset") {
+      if (!confirm("重置 " + label + " 的全部协议密钥？旧订阅链接立即失效，需重新部署并重新拉取订阅。")) return;
+      setBusy(btn, true, "重置中…");
+      await postJson("/nodebridge/admin/node/reset-links", { uuid });
+      nodeOut("[" + label + "] 链接已重置，请重新部署后拉取订阅。");
+      await reload();
+      return;
+    }
+    if (act === "remove") {
+      const clean = $("remove-mode").value === "clean";
+      if (!confirm(clean ? "彻底清除 " + label + " 上的 sing-box 服务与文件？" : "停用 " + label + " 上的 sing-box 服务（保留文件）？")) return;
+      setBusy(btn, true, "卸载中…");
+      const r = await postJson("/nodebridge/admin/deploy/remove", { uuid, clean });
+      nodeOut("[" + label + "] 卸载 " + (r.ok ? "完成" : "失败") + "\n" + (r.output || ""));
+      await reload();
+      return;
+    }
+  } catch (err) {
+    nodeOut("[" + label + "] 操作失败: " + err.message);
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function pollTask(taskId, uuid, label) {
+  if (!taskId) { nodeOut("[" + label + "] 未拿到 taskId（服务端可能直接同步完成或不支持异步任务），请点「状态」确认。"); return; }
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
     try {
-      const { status: httpStatus, body } = await getJson('/nodebridge/admin/spike?uuid=' + encodeURIComponent(uuid));
-      out.textContent = JSON.stringify(body, null, 2);
-      status.innerHTML = body && body.ok
-        ? '<span class="ok">自检通过（HTTP ' + httpStatus + '）</span>'
-        : '<span class="bad">自检有失败步骤（HTTP ' + httpStatus + '），看输出里的 error</span>';
+      const r = await api("/nodebridge/admin/task?taskId=" + encodeURIComponent(taskId) + "&uuid=" + encodeURIComponent(uuid));
+      const text = JSON.stringify(r.task || {});
+      nodeOut("[" + label + "] 安装轮询中…\n" + text.slice(-1500));
+      if (/INSTALL_OK=1/.test(text)) {
+        nodeOut("[" + label + "] sing-box 安装完成。\n" + text.slice(-1500));
+        await reload();
+        return;
+      }
+      if (/INSTALL_ERROR/.test(text)) {
+        nodeOut("[" + label + "] 安装失败，输出含 INSTALL_ERROR，详见上。");
+        return;
+      }
     } catch (err) {
-      out.textContent = String(err);
-      status.innerHTML = '<span class="bad">请求失败</span>';
+      nodeOut("[" + label + "] 轮询失败: " + err.message);
+      return;
+    }
+  }
+  nodeOut("[" + label + "] 轮询超时（约 2 分钟），请稍后点「状态」确认安装结果。");
+}
+
+// 配置面板
+function toggleNodeCfg(uuid) {
+  const holder = $("node-cfg-panels");
+  const existing = holder.querySelector('[data-cfg-for="' + uuid + '"]');
+  if (existing) { existing.remove(); return; }
+  const saved = savedNode(uuid);
+  const cfg = saved ? saved.protocols : defaultProtocols();
+  const secretsConfigured = saved ? saved.secretsConfigured : false;
+  const enabled = cfg.enabled_protocols || {};
+  const secretHint = secretsConfigured ? "已配置 · 留空保持不变" : "留空 = 服务端自动生成";
+
+  const secretField = (label, group, field) =>
+    '<label class="field">' + esc(label) + ' <input type="text" data-g="' + group + '" data-f="' + field + '" value="" placeholder="' + secretHint + '" autocomplete="off" /></label>';
+  const portField = (label, group, field, value) =>
+    '<label class="field">' + esc(label) + ' <input class="port" type="number" data-g="' + group + '" data-f="' + field + '" value="' + esc(value) + '" /></label>';
+  const textField = (label, group, field, value) =>
+    '<label class="field">' + esc(label) + ' <input type="text" data-g="' + group + '" data-f="' + field + '" value="' + esc(value || "") + '" /></label>';
+
+  let html = '<div class="cfg-panel" data-cfg-for="' + esc(uuid) + '">';
+  html += '<div class="proto-checks">' + ALL_PROTOCOLS.map((p) =>
+    '<label><input type="checkbox" data-proto="' + p + '"' + (enabled[p] ? " checked" : "") + "> " + p + "</label>").join("") + "</div>";
+  html += '<div class="field-grid">';
+  for (const [proto, label] of SINGLES) {
+    const g = cfg[proto] || {};
+    html += portField(label + " 端口", proto, "port", g.port ?? DEFAULT_PORTS[proto]);
+    if (proto === "ss") html += textField("SS 加密", "ss", "method", g.method);
+    if (proto === "hy2" || proto === "tuic" || proto === "reality" || proto === "trojan" || proto === "anytls") {
+      html += textField(label + " SNI", proto, "sni", g.sni);
+    }
+    if (proto === "socks5") html += secretField("SOCKS5 用户名", "socks5", "username");
+  }
+  html += "</div>";
+  html += "<details><summary>高级（VMess / VLESS-TLS / Trojan-TLS 与密钥）</summary>";
+  html += '<div class="field-grid" style="margin-top:8px">';
+  html += portField("VMess TCP", "vmess", "tcp_port", cfg.vmess.tcp_port);
+  html += portField("VMess WS", "vmess", "ws_port", cfg.vmess.ws_port);
+  html += portField("VMess HTTP", "vmess", "http_port", cfg.vmess.http_port);
+  html += portField("VMess QUIC", "vmess", "quic_port", cfg.vmess.quic_port);
+  html += portField("VMess WS+TLS", "vmess", "wst_port", cfg.vmess.wst_port);
+  html += portField("VMess HU+TLS", "vmess", "hut_port", cfg.vmess.hut_port);
+  html += textField("TLS SNI（族共用）", "vmess", "tls_sni", cfg.vmess.tls_sni);
+  html += portField("VLESS WS+TLS", "vless_tls", "wst_port", cfg.vless_tls.wst_port);
+  html += portField("VLESS HU+TLS", "vless_tls", "hut_port", cfg.vless_tls.hut_port);
+  html += textField("VLESS-TLS SNI", "vless_tls", "tls_sni", cfg.vless_tls.tls_sni);
+  html += portField("Trojan WS+TLS", "trojan_tls", "wst_port", cfg.trojan_tls.wst_port);
+  html += portField("Trojan HU+TLS", "trojan_tls", "hut_port", cfg.trojan_tls.hut_port);
+  html += textField("Trojan-TLS SNI", "trojan_tls", "tls_sni", cfg.trojan_tls.tls_sni);
+  html += textField("Reality 公钥（展示）", "reality", "public_key", cfg.reality.public_key);
+  html += "</div>";
+  html += '<div class="field-grid" style="margin-top:8px">';
+  html += secretField("SS 密码", "ss", "password");
+  html += secretField("HY2 密码", "hy2", "password");
+  html += secretField("TUIC UUID", "tuic", "uuid");
+  html += secretField("TUIC 密码", "tuic", "password");
+  html += secretField("Reality UUID", "reality", "uuid");
+  html += secretField("Reality 私钥", "reality", "private_key");
+  html += secretField("Reality ShortID", "reality", "short_id");
+  html += secretField("SOCKS5 密码", "socks5", "password");
+  html += secretField("Trojan 密码", "trojan", "password");
+  html += secretField("AnyTLS 密码", "anytls", "password");
+  html += secretField("VMess UUID", "vmess", "uuid");
+  html += secretField("VLESS-TLS UUID", "vless_tls", "uuid");
+  html += secretField("Trojan-TLS 密码", "trojan_tls", "password");
+  html += "</div></details>";
+  html += '<div class="field-grid" style="margin-top:10px">';
+  html += '<label class="field">IP 模式 <select data-role="ipMode">' +
+    '<option value="0">跟随全局</option><option value="1">仅 IPv4</option>' +
+    '<option value="2">仅 IPv6</option><option value="3">双栈</option></select></label>';
+  html += textField("自定义 IP", "__root", "custom_ip", cfg.custom_ip);
+  html += textField("传输路径", "__root", "tls_transport_path", cfg.tls_transport_path);
+  html += "<button class=\"primary\" data-act=\"save-cfg\">保存配置</button>";
+  if (saved) html += '<span class="hint">已保存节点的配置；密钥框留空保留原值。</span>';
+  else html += '<span class="hint">该节点尚未保存配置，保存后生成默认密钥。</span>';
+  html += "</div></div>";
+
+  const tpl = document.createElement("div");
+  tpl.innerHTML = html;
+  const panel = tpl.firstElementChild;
+  const ipMode = saved ? saved.ipMode || 0 : 0;
+  panel.querySelector('[data-role="ipMode"]').value = String(ipMode);
+  panel.querySelector('[data-act="save-cfg"]').addEventListener("click", async () => {
+    const protocols = defaultProtocols();
+    panel.querySelectorAll("[data-proto]").forEach((cb) => { protocols.enabled_protocols[cb.dataset.proto] = cb.checked; });
+    panel.querySelectorAll("input[data-g]").forEach((input) => {
+      const g = input.dataset.g;
+      const f = input.dataset.f;
+      const v = input.value;
+      if (g === "__root") {
+        protocols[f] = v; // custom_ip / tls_transport_path
+      } else if (protocols[g]) {
+        protocols[g][f] = f === "port" || f.endsWith("_port") ? (parseInt(v, 10) || 0) : v;
+      }
+    });
+    try {
+      await postJson("/nodebridge/admin/node/config", {
+        uuid,
+        ipMode: Number(panel.querySelector('[data-role="ipMode"]').value),
+        protocols,
+      });
+      nodeOut("[" + uuid.slice(0, 8) + "] 配置已保存。");
+      await reload();
+      toggleNodeCfg(uuid); // reopen with fresh masked data is unnecessary; keep closed
+    } catch (err) {
+      nodeOut("保存配置失败: " + err.message);
     }
   });
+  holder.appendChild(panel);
+}
+
+// ---------------- 机场订阅 ----------------
+
+function renderAirports() {
+  const wrap = $("airport-list");
+  if (!S.airportSubs.length) { wrap.innerHTML = '<p class="hint">暂无机场订阅。</p>'; return; }
+  wrap.innerHTML = S.airportSubs.map((sub) => {
+    const nodes = S.airportNodes.filter((n) => n.subId === sub.id).sort((a, b) => a.originalIndex - b.originalIndex);
+    const expire = sub.expire ? new Date(sub.expire * 1000).toLocaleDateString() : "-";
+    let html = '<details><summary>' + esc(sub.name) +
+      ' <span class="hint">已用 ' + fmtBytes(sub.upload + sub.download) +
+      (sub.total ? " / " + fmtBytes(sub.total) : "") +
+      " · 到期 " + expire + " · 节点 " + nodes.length +
+      (sub.updatedAt ? " · 更新 " + esc(sub.updatedAt.slice(0, 19).replace("T", " ")) : "") +
+      "</span></summary>";
+    html += '<div class="kv-row">' +
+      '<button data-act="sync">同步</button><button data-act="edit">编辑</button>' +
+      '<button data-act="del" class="danger">删除</button></div>';
+    html += "<table><thead><tr><th>节点</th><th>协议</th><th style='width:130px'>分配</th></tr></thead><tbody>";
+    for (const n of nodes) {
+      html += "<tr><td>" + esc(n.name) + '</td><td>' + esc(n.protocol) + "</td>" +
+        '<td><select data-node-id="' + esc(n.id) + '">' +
+        '<option value="0"' + (n.routingType === 0 ? " selected" : "") + ">不启用</option>" +
+        '<option value="1"' + (n.routingType === 1 ? " selected" : "") + ">直连</option>" +
+        '<option value="2"' + (n.routingType === 2 ? " selected" : "") + ">落地</option>" +
+        "</select></td></tr>";
+    }
+    html += "</tbody></table></details>";
+    return '<div data-sub-id="' + esc(sub.id) + '">' + html + "</div>";
+  }).join("");
+
+  wrap.querySelectorAll("[data-sub-id]").forEach((box) => {
+    const id = box.dataset.subId;
+    const sub = S.airportSubs.find((s) => s.id === id);
+    box.querySelectorAll("select[data-node-id]").forEach((sel) => {
+      sel.addEventListener("change", async () => {
+        try {
+          await postJson("/nodebridge/admin/airport/node-routing", { nodeId: sel.dataset.nodeId, routingType: Number(sel.value) });
+        } catch (err) { alert("分配失败: " + err.message); }
+      });
+    });
+    box.querySelector('[data-act="sync"]').addEventListener("click", async (e) => {
+      setBusy(e.target, true, "同步中…");
+      try {
+        const r = await postJson("/nodebridge/admin/airport/sync", { id });
+        if (!r.ok) alert("同步失败: " + (r.sync && r.sync.error ? r.sync.error : "未知错误"));
+        await reload();
+      } finally { setBusy(e.target, false); }
+    });
+    box.querySelector('[data-act="edit"]').addEventListener("click", async () => {
+      const name = prompt("机场名称", sub.name);
+      if (name === null) return;
+      const url = prompt("订阅链接", sub.url);
+      if (url === null) return;
+      await postJson("/nodebridge/admin/airport/edit", { id, name, url });
+      await reload();
+    });
+    box.querySelector('[data-act="del"]').addEventListener("click", async () => {
+      if (!confirm("删除机场订阅「" + sub.name + "」及其节点分配？")) return;
+      await postJson("/nodebridge/admin/airport/delete", { id });
+      await reload();
+    });
+  });
+}
+
+$("airport-add").addEventListener("click", async (e) => {
+  const url = $("airport-url").value.trim();
+  if (!url) { alert("请填写订阅链接"); return; }
+  setBusy(e.target, true, "添加中…");
+  try {
+    const r = await postJson("/nodebridge/admin/airport/add", { name: $("airport-name").value.trim(), url });
+    if (!r.ok) alert("已添加但同步失败: " + (r.sync && r.sync.error ? r.sync.error : "未知错误"));
+    $("airport-name").value = ""; $("airport-url").value = "";
+    await reload();
+  } catch (err) { alert("添加失败: " + err.message); }
+  finally { setBusy(e.target, false); }
+});
+
+// ---------------- 自定义节点 ----------------
+
+function renderCustomNodes() {
+  const wrap = $("custom-list");
+  if (!S.customNodes.length) { wrap.innerHTML = '<p class="hint">暂无自定义节点。</p>'; return; }
+  wrap.innerHTML = "<table><thead><tr><th>名称</th><th>协议</th><th style='width:130px'>分配</th><th></th></tr></thead><tbody>" +
+    S.customNodes.map((n) =>
+      '<tr data-id="' + esc(n.id) + '"><td>' + esc(n.name) + "</td><td>" + esc(n.protocol) + "</td>" +
+      '<td><select class="cn-role">' +
+      '<option value="1"' + (n.routingType === 1 ? " selected" : "") + ">直连</option>" +
+      '<option value="2"' + (n.routingType === 2 ? " selected" : "") + ">落地</option>" +
+      '<option value="0"' + (n.routingType === 0 ? " selected" : "") + ">屏蔽</option>" +
+      "</select></td>" +
+      '<td><button class="danger" data-act="del">删除</button></td></tr>').join("") +
+    "</tbody></table>";
+  wrap.querySelectorAll("tr[data-id]").forEach((tr) => {
+    const id = tr.dataset.id;
+    tr.querySelector(".cn-role").addEventListener("change", async (e) => {
+      await postJson("/nodebridge/admin/custom-nodes/update", { id, routingType: Number(e.target.value) });
+    });
+    tr.querySelector('[data-act="del"]').addEventListener("click", async () => {
+      if (!confirm("删除该自定义节点？")) return;
+      await postJson("/nodebridge/admin/custom-nodes/delete", { id });
+      await reload();
+    });
+  });
+}
+
+$("custom-add").addEventListener("click", async (e) => {
+  const link = $("custom-links").value.trim();
+  if (!link) { alert("请填写链接"); return; }
+  setBusy(e.target, true, "添加中…");
+  try {
+    await postJson("/nodebridge/admin/custom-nodes/add", { link, routingType: Number($("custom-role").value) });
+    $("custom-links").value = "";
+    await reload();
+  } catch (err) { alert("添加失败: " + err.message); }
+  finally { setBusy(e.target, false); }
+});
+
+// ---------------- Clash 分流 ----------------
+
+function renderClash() {
+  const catalog = CLASH.catalog || { modules: [], presets: [] };
+  const active = new Set(S.clash.activeModules);
+  $("clash-presets").innerHTML = "<span>预设：</span>" + catalog.presets.map((p, i) =>
+    '<button data-preset="' + i + '">' + esc(p.name) + "</button>").join("");
+  $("clash-presets").querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = catalog.presets[Number(btn.dataset.preset)];
+      const all = new Set(preset.modules.includes("ALL") ? catalog.modules.map((m) => m.name) : preset.modules);
+      document.querySelectorAll("#clash-modules input[data-module]").forEach((cb) => { cb.checked = all.has(cb.dataset.module); });
+    });
+  });
+
+  const allModules = [...catalog.modules, ...(S.clash.customModules || [])];
+  $("clash-modules").innerHTML = allModules.map((m) =>
+    '<label><input type="checkbox" data-module="' + esc(m.name) + '"' + (active.has(m.name) ? " checked" : "") + "> " + esc(m.name) + "</label>"
+  ).join("");
+
+  customModulesDraft = JSON.parse(JSON.stringify(S.clash.customModules || []));
+  renderCustomModulesDraft();
+  proxyRulesDraft = JSON.parse(JSON.stringify(S.clash.customProxyRules || []));
+  renderProxyRulesDraft();
+
+  $("clash-direct-icon").value = S.clash.customDirectIcon || "";
+  $("clash-direct-rules").value = S.clash.customDirectRaw || "";
+}
+
+function renderCustomModulesDraft() {
+  $("clash-custom-modules").innerHTML = customModulesDraft.map((m, i) =>
+    '<div class="kv-row" data-i="' + i + '">' +
+      '<input type="text" data-f="name" placeholder="模块名" value="' + esc(m.name) + '" style="width:130px" />' +
+      '<input type="text" data-f="icon" placeholder="图标 URL" value="' + esc(m.icon || "") + '" style="width:200px" />' +
+      '<input type="text" data-f="domain_url" placeholder="域名规则集 .mrs URL" value="' + esc(m.domain_url || "") + '" style="flex:1;min-width:180px" />' +
+      '<input type="text" data-f="ip_url" placeholder="IP 规则集 .mrs URL" value="' + esc(m.ip_url || "") + '" style="flex:1;min-width:180px" />' +
+      '<input type="text" data-f="url" placeholder="classical YAML URL（可选）" value="' + esc(m.url || "") + '" style="flex:1;min-width:180px" />' +
+      '<button class="danger" data-act="del">删除</button></div>'
+  ).join("") || '<p class="hint">无自定义模块。</p>';
+  $("clash-custom-modules").querySelectorAll("[data-i]").forEach((row) => {
+    const i = Number(row.dataset.i);
+    row.querySelectorAll("input[data-f]").forEach((input) => {
+      input.addEventListener("input", () => { customModulesDraft[i][input.dataset.f] = input.value; });
+    });
+    row.querySelector('[data-act="del"]').addEventListener("click", () => {
+      customModulesDraft.splice(i, 1);
+      renderCustomModulesDraft();
+    });
+  });
+}
+
+$("clash-custom-module-add").addEventListener("click", () => {
+  customModulesDraft.push({ name: "", icon: "", domain_url: "", ip_url: "" });
+  renderCustomModulesDraft();
+});
+
+function renderProxyRulesDraft() {
+  $("clash-proxy-rules").innerHTML = proxyRulesDraft.map((r, i) =>
+    '<div class="kv-row" data-i="' + i + '">' +
+      '<input type="text" data-f="name" placeholder="组名" value="' + esc(r.name) + '" style="width:150px" />' +
+      '<input type="text" data-f="icon" placeholder="🎯 或图标 URL" value="' + esc(r.icon || "") + '" style="width:150px" />' +
+      '<textarea class="content" data-f="content" placeholder="域名/IP，一行一条">' + esc(r.content || "") + "</textarea>" +
+      '<button class="danger" data-act="del">删除</button></div>'
+  ).join("") || '<p class="hint">无自定义代理组。</p>';
+  $("clash-proxy-rules").querySelectorAll("[data-i]").forEach((row) => {
+    const i = Number(row.dataset.i);
+    row.querySelectorAll("[data-f]").forEach((input) => {
+      input.addEventListener("input", () => { proxyRulesDraft[i][input.dataset.f] = input.value; });
+    });
+    row.querySelector('[data-act="del"]').addEventListener("click", () => {
+      proxyRulesDraft.splice(i, 1);
+      renderProxyRulesDraft();
+    });
+  });
+}
+
+$("clash-proxy-rule-add").addEventListener("click", () => {
+  proxyRulesDraft.push({ id: "", name: "", icon: "", content: "" });
+  renderProxyRulesDraft();
+});
+
+$("clash-save").addEventListener("click", async (e) => {
+  const activeModules = [...document.querySelectorAll("#clash-modules input[data-module]:checked")].map((cb) => cb.dataset.module);
+  setBusy(e.target, true, "保存中…");
+  try {
+    await postJson("/nodebridge/admin/clash/save", {
+      activeModules,
+      customModules: customModulesDraft.filter((m) => m.name),
+      customProxyRules: proxyRulesDraft.filter((r) => r.name),
+      customDirectRaw: $("clash-direct-rules").value,
+      customDirectIcon: $("clash-direct-icon").value,
+    });
+    $("clash-status").innerHTML = '<span class="ok-text">已保存</span>';
+    await reload();
+  } catch (err) {
+    $("clash-status").innerHTML = '<span class="err">保存失败: ' + esc(err.message) + "</span>";
+  } finally { setBusy(e.target, false); }
+});
+
+// ---------------- 设置 ----------------
+
+function renderSettings() {
+  const s = S.settings;
+  $("set-ip-strategy").value = s.ipStrategy;
+  $("set-use-flag").checked = !!s.useFlag;
+  $("set-filter-invalid").checked = !!s.filterInvalidAirportNodes;
+  $("set-sub-name").value = s.subName || "";
+  $("set-proxies-interval").value = s.proxiesInterval;
+  $("set-rules-interval").value = s.rulesInterval;
+  $("set-public-rules-interval").value = s.publicRulesInterval;
+}
+
+$("settings-save").addEventListener("click", async (e) => {
+  setBusy(e.target, true, "保存中…");
+  try {
+    await postJson("/nodebridge/admin/settings/save", {
+      ipStrategy: $("set-ip-strategy").value,
+      useFlag: $("set-use-flag").checked,
+      filterInvalidAirportNodes: $("set-filter-invalid").checked,
+      subName: $("set-sub-name").value,
+      proxiesInterval: Number($("set-proxies-interval").value),
+      rulesInterval: Number($("set-rules-interval").value),
+      publicRulesInterval: Number($("set-public-rules-interval").value),
+    });
+    $("settings-status").innerHTML = '<span class="ok-text">已保存</span>';
+    await reload();
+  } catch (err) {
+    $("settings-status").innerHTML = '<span class="err">失败: ' + esc(err.message) + "</span>";
+  } finally { setBusy(e.target, false); }
+});
+
+// ---------------- Spike ----------------
+
+$("spike-run").addEventListener("click", async () => {
+  const uuid = $("spike-uuid").value.trim();
+  const out = $("spike-output");
+  if (!uuid) { out.textContent = "请填写节点 UUID"; return; }
+  out.textContent = "运行中…";
+  try {
+    const r = await api("/nodebridge/admin/spike?uuid=" + encodeURIComponent(uuid));
+    out.textContent = JSON.stringify(r, null, 2);
+  } catch (err) {
+    out.textContent = "请求失败: " + err.message;
+  }
+});
+
+reload().catch((err) => {
+  document.body.insertAdjacentHTML("afterbegin", '<p class="err">加载管理数据失败：' + esc(err.message) + "（请确认已登录管理员并已启用插件）</p>");
+});
 </script>
 </body>
 </html>

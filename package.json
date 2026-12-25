@@ -1,6 +1,6 @@
 {
   "name": "komari-plugin-nodebridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "hobin66",
   "private": true,
   "description": "Nodebridge Komari 插件",
@@ -10,14 +10,22 @@
     "pack": "komari-plugin-dev pack",
     "typecheck": "tsc --noEmit",
     "plugin:install": "komari-plugin-dev install --enable",
-    "dev": "komari-plugin-dev dev"
+    "dev": "komari-plugin-dev dev",
+    "test": "tsx --test test/core.test.ts"
   },
   "komari": {
     "source": "src/plugin.ts"
   },
   "devDependencies": {
-    "@komari-monitor/plugin-sdk": "^1.6.1",
     "@komari-monitor/plugin-dev": "^1.6.1",
+    "@komari-monitor/plugin-sdk": "^1.6.1",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.0.0"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.5.2",
+    "js-yaml": "^5.6.1"
   }
 }

@@ -11,7 +11,7 @@
     "en": "Turn Komari nodes into proxy subscription nodes: sing-box deployment, relay/landing grouping, Clash routing and subscription serving"
   },
   "url": "https://github.com/hobin66/nodebridge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "komari": ">=1.4.0",
   "entry": "script.js",
   "permissions": {
@@ -34,6 +34,19 @@
         "help": {
           "zh_CN": "访问 /nodebridge/sub/clash?token=<token> 时校验的令牌。留空则订阅接口返回 503。",
           "en": "Token checked by /nodebridge/sub/clash?token=<token>. Empty disables the subscription endpoints (503)."
+        }
+      },
+      {
+        "key": "publicBaseUrl",
+        "name": {
+          "zh_CN": "公开访问基址",
+          "en": "Public base URL"
+        },
+        "type": "string",
+        "required": false,
+        "help": {
+          "zh_CN": "如 https://komari.example.com。留空则用订阅请求自身的 Host 推导。代理客户端在本地拉取 provider 时需要能访问此地址。",
+          "en": "e.g. https://komari.example.com. Empty derives it from the subscription request Host. Clash clients fetch providers from this base."
         }
       }
     ]
