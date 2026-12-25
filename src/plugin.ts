@@ -53,7 +53,7 @@ const server = globalThis.require("server") as PluginServer;
 type DynCall = (method: string, params?: unknown) => Promise<any>;
 const dynCall = server.call as unknown as DynCall;
 
-const VERSION = "0.3.0";
+const VERSION = "0.4.0";
 // bump on state shape changes
 const STATE_FILE = "state.json";
 

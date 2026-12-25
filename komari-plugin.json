@@ -11,7 +11,7 @@
     "en": "Turn Komari nodes into proxy subscription nodes: sing-box deployment, relay/landing grouping, Clash routing and subscription serving"
   },
   "url": "https://github.com/hobin66/nodebridge",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "komari": ">=1.4.0",
   "entry": "script.js",
   "permissions": {
