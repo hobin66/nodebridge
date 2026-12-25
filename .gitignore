@@ -1,0 +1,4 @@
+node_modules/
+dist/
+komari.local.json
+script.js

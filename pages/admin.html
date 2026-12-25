@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>NodeBridge</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 16px; color: #1f2430; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  p.hint { color: #5b6474; font-size: 13px; margin: 0 0 12px; }
+  label { font-size: 13px; }
+  input[type="text"] { width: 340px; max-width: 90vw; padding: 6px 8px; margin: 0 8px 0 4px; }
+  button { padding: 6px 14px; cursor: pointer; }
+  pre { background: #10131a; color: #d6deeb; padding: 12px; border-radius: 8px; overflow: auto; font-size: 12px; min-height: 120px; }
+  .ok { color: #1a7f37; } .bad { color: #cf222e; }
+</style>
+</head>
+<body>
+<h1>NodeBridge <span id="ver"></span></h1>
+<p class="hint">Spike 自检页：对指定 Komari 节点依次执行 exec、写文件、读文件、删文件，并报告每一步结果。</p>
+<div>
+  <label>节点 UUID <input type="text" id="uuid" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" /></label>
+  <button id="run">运行自检</button>
+</div>
+<p id="status"></p>
+<pre id="out">尚未运行。</pre>
+<script>
+  const out = document.getElementById('out');
+  const status = document.getElementById('status');
+  async function getJson(url) {
+    const resp = await fetch(url, { credentials: 'same-origin' });
+    const text = await resp.text();
+    try { return { status: resp.status, body: JSON.parse(text) }; }
+    catch { return { status: resp.status, body: text }; }
+  }
+  getJson('/nodebridge/health').then(({ body }) => {
+    if (body && typeof body === 'object') {
+      document.getElementById('ver').textContent = body.version || '';
+    }
+  }).catch(() => {});
+  document.getElementById('run').addEventListener('click', async () => {
+    const uuid = document.getElementById('uuid').value.trim();
+    if (!uuid) { status.innerHTML = '<span class="bad">请先填写节点 UUID</span>'; return; }
+    status.textContent = '运行中…';
+    try {
+      const { status: httpStatus, body } = await getJson('/nodebridge/admin/spike?uuid=' + encodeURIComponent(uuid));
+      out.textContent = JSON.stringify(body, null, 2);
+      status.innerHTML = body && body.ok
+        ? '<span class="ok">自检通过（HTTP ' + httpStatus + '）</span>'
+        : '<span class="bad">自检有失败步骤（HTTP ' + httpStatus + '），看输出里的 error</span>';
+    } catch (err) {
+      out.textContent = String(err);
+      status.innerHTML = '<span class="bad">请求失败</span>';
+    }
+  });
+</script>
+</body>
+</html>

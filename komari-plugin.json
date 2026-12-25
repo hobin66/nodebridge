@@ -1,0 +1,52 @@
+{
+  "$schema": "./node_modules/@komari-monitor/plugin-sdk/schema/komari-plugin.schema.json",
+  "name": {
+    "zh_CN": "NodeBridge 节点桥",
+    "en": "NodeBridge"
+  },
+  "short": "nodebridge",
+  "author": "hobin66",
+  "description": {
+    "zh_CN": "把 Komari 节点变成代理订阅节点：sing-box 部署、直连/落地分桶、Clash 分流与订阅分发",
+    "en": "Turn Komari nodes into proxy subscription nodes: sing-box deployment, relay/landing grouping, Clash routing and subscription serving"
+  },
+  "url": "https://github.com/hobin66/nodebridge",
+  "version": "0.1.0",
+  "komari": ">=1.4.0",
+  "entry": "script.js",
+  "permissions": {
+    "node": true,
+    "allowRoutes": true,
+    "allowSystemRPC": true,
+    "timeout": 120
+  },
+  "configuration": {
+    "type": "managed",
+    "data": [
+      {
+        "key": "subToken",
+        "name": {
+          "zh_CN": "订阅 Token",
+          "en": "Subscription token"
+        },
+        "type": "string",
+        "required": false,
+        "help": {
+          "zh_CN": "访问 /nodebridge/sub/clash?token=<token> 时校验的令牌。留空则订阅接口返回 503。",
+          "en": "Token checked by /nodebridge/sub/clash?token=<token>. Empty disables the subscription endpoints (503)."
+        }
+      }
+    ]
+  },
+  "pages": [
+    {
+      "file": "pages/admin.html",
+      "title": {
+        "zh_CN": "NodeBridge",
+        "en": "NodeBridge"
+      },
+      "type": "iframe",
+      "visibility": "admin"
+    }
+  ]
+}
