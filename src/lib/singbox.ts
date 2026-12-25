@@ -94,6 +94,12 @@ export function generateSSPassword(method: string): string {
  */
 export function generateRealityKeyPair(): { privateKey: string; publicKey: string } {
   const priv = randBytes(32);
+  // Clamp before encoding so the stored private key is byte-identical in
+  // form to sing-box's own generate output (noble clamps internally too, so
+  // the derived public key is unchanged either way).
+  priv[0] &= 248;
+  priv[31] &= 127;
+  priv[31] |= 64;
   const pub = x25519.getPublicKey(priv);
   return {
     privateKey: b64Encode(priv, true, false),
@@ -160,8 +166,25 @@ export function needsSelfSignedCert(cfg: ProtocolConfig): boolean {
 // Secret provisioning (server-side)
 // ---------------------------------------------------------------------------
 
-/** Fill in any missing secret fields. Mutates and returns cfg. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Fill in any missing secret fields. Mutates and returns cfg.
+ *  Also repairs structurally invalid stored values (empty SS method,
+ *  malformed UUIDs/short_id) that sing-box would reject at startup. */
 export function ensureSecrets(cfg: ProtocolConfig): ProtocolConfig {
+  if (!cfg.ss.method) cfg.ss.method = "2022-blake3-aes-128-gcm";
+  if (!cfg.reality.sni) cfg.reality.sni = "www.bing.com";
+  if (!cfg.reality.short_id || !/^[0-9a-fA-F]{1,16}$/.test(cfg.reality.short_id)) {
+    cfg.reality.short_id = generateShortID();
+  }
+  const fixUuid = (get: () => string, set: (v: string) => void) => {
+    const v = get();
+    if (v && !UUID_RE.test(v)) set(generateUUID());
+  };
+  fixUuid(() => cfg.tuic.uuid, (v) => { cfg.tuic.uuid = v; });
+  fixUuid(() => cfg.reality.uuid, (v) => { cfg.reality.uuid = v; });
+  fixUuid(() => cfg.vmess.uuid, (v) => { cfg.vmess.uuid = v; });
+  fixUuid(() => cfg.vless_tls.uuid, (v) => { cfg.vless_tls.uuid = v; });
   if (!cfg.ss.password) cfg.ss.password = generateSSPassword(cfg.ss.method || "2022-blake3-aes-128-gcm");
   if (!cfg.hy2.password) cfg.hy2.password = generatePassword(16);
   if (!cfg.tuic.uuid) cfg.tuic.uuid = generateUUID();
@@ -311,26 +334,26 @@ export function generateSingboxConfig(cfg: ProtocolConfig, paths: SingboxPaths =
   }
 
   const vlessTLS = (
-    tag: string, port: number, transport: unknown,
+    tag: string, port: number, transport: unknown, isHut: boolean,
   ) => inbounds.push({
     type: "vless", tag, listen: "::", listen_port: port,
     users: [{ uuid: cfg.vless_tls.uuid }],
-    tls: tlsSelfSigned(),
+    tls: isHut ? { ...tlsSelfSigned(), alpn: ["http/1.1"] } : tlsSelfSigned(),
     transport,
   });
-  if (isEnabled(cfg, "vless_wst")) vlessTLS("vless-wst-in", cfg.vless_tls.wst_port, wsTransport);
-  if (isEnabled(cfg, "vless_hut")) vlessTLS("vless-hut-in", cfg.vless_tls.hut_port, hutTransport);
+  if (isEnabled(cfg, "vless_wst")) vlessTLS("vless-wst-in", cfg.vless_tls.wst_port, wsTransport, false);
+  if (isEnabled(cfg, "vless_hut")) vlessTLS("vless-hut-in", cfg.vless_tls.hut_port, hutTransport, true);
 
   const trojanTLS = (
-    tag: string, port: number, transport: unknown,
+    tag: string, port: number, transport: unknown, isHut: boolean,
   ) => inbounds.push({
     type: "trojan", tag, listen: "::", listen_port: port,
     users: [{ password: cfg.trojan_tls.password }],
-    tls: tlsSelfSigned(),
+    tls: isHut ? { ...tlsSelfSigned(), alpn: ["http/1.1"] } : tlsSelfSigned(),
     transport,
   });
-  if (isEnabled(cfg, "trojan_wst")) trojanTLS("trojan-wst-in", cfg.trojan_tls.wst_port, wsTransport);
-  if (isEnabled(cfg, "trojan_hut")) trojanTLS("trojan-hut-in", cfg.trojan_tls.hut_port, hutTransport);
+  if (isEnabled(cfg, "trojan_wst")) trojanTLS("trojan-wst-in", cfg.trojan_tls.wst_port, wsTransport, false);
+  if (isEnabled(cfg, "trojan_hut")) trojanTLS("trojan-hut-in", cfg.trojan_tls.hut_port, hutTransport, true);
 
   return {
     log: { level: "info", timestamp: true },
@@ -349,7 +372,8 @@ function linkHost(cfg: ProtocolConfig, hostIP: string): string {
 }
 
 function rawHost(cfg: ProtocolConfig, hostIP: string): string {
-  return cfg.custom_ip || hostIP;
+  const ip = cfg.custom_ip || hostIP;
+  return ip.startsWith("[") && ip.endsWith("]") ? ip.slice(1, -1) : ip;
 }
 
 const enc = (s: string) => encodeURIComponent(s);

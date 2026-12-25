@@ -65,8 +65,11 @@ export function selfNodeLinks(
   state: NodeBridgeState,
 ): SelfLinkEntry[] {
   const cfg = managed.protocols;
-  const ipv4 = String(client?.ipv4 ?? "").trim();
-  const ipv6 = String(client?.ipv6 ?? "").trim();
+  // Fall back to the last-seen Komari IPs when the live client record is
+  // missing a stack (agent restart gap / deleted client), so a managed node
+  // does not silently vanish from the subscription.
+  const ipv4 = String(client?.ipv4 ?? "").trim() || managed.lastIpv4 || "";
+  const ipv6 = String(client?.ipv6 ?? "").trim() || managed.lastIpv6 || "";
   const customIp = (cfg.custom_ip || "").trim();
   const nodeName = client?.name || cfg.host_suffix || managed.uuid.slice(0, 8);
   const enabled = enabledProtocolNames(managed);
@@ -115,6 +118,11 @@ export function buildClashProxies(
   routingType: RoutingType,
 ): ClashNode[] {
   const proxies: ClashNode[] = [];
+  // Outbound nodes with port 0 poison a whole Mihomo provider; drop them
+  // (direct/reject placeholders are exempt).
+  const pushUsable = (node: ClashNode) => {
+    if (node.type === "direct" || node.type === "reject" || node.port > 0) proxies.push(node);
+  };
 
   for (const managed of managedNodesByRole(state, routingType)) {
     const client = clientsByUuid.get(managed.uuid);
@@ -122,7 +130,7 @@ export function buildClashProxies(
       const node = parseLinkToClashNode(entry.uri, "");
       if (node) {
         node.name = entry.displayName;
-        proxies.push(node);
+        pushUsable(node);
       }
     }
   }
@@ -134,7 +142,7 @@ export function buildClashProxies(
     const node = parseLinkToClashNode(anode.link, "");
     if (node) {
       node.name = anode.name;
-      proxies.push(node);
+      pushUsable(node);
     }
   }
 
@@ -145,7 +153,7 @@ export function buildClashProxies(
     const node = parseLinkToClashNode(cnode.link, "");
     if (node) {
       if (cnode.name && cnode.name !== "自定义节点") node.name = cnode.name;
-      proxies.push(node);
+      pushUsable(node);
     }
   }
 
@@ -203,15 +211,35 @@ export function generateV2RayBase64(
  * cumulative traffic fields depending on the endpoint used; missing values
  * degrade to upload/download=0 while total still reflects configured limits.
  */
+export interface NodeTrafficUsage {
+  up: number;
+  down: number;
+  limit: number;
+}
+
+/**
+ * Subscription-Userinfo header value. Per-node usage should be supplied from
+ * Komari's admin:getClientTraffic (effective_up/effective_down) via
+ * `trafficByUuid`; without it we fall back to any traffic fields present on
+ * the client objects (usually absent, yielding upload/download = 0).
+ */
 export function subscriptionUserinfo(
   state: NodeBridgeState,
   clientsByUuid: Map<string, KomariNodeInfo>,
+  trafficByUuid?: Map<string, NodeTrafficUsage>,
 ): string {
   let sumUp = 0;
   let sumDown = 0;
   let sumLimit = 0;
   for (const managed of Object.values(state.nodes)) {
     if (managed.role === 0) continue;
+    const usage = trafficByUuid?.get(managed.uuid);
+    if (usage) {
+      sumUp += usage.up;
+      sumDown += usage.down;
+      sumLimit += usage.limit;
+      continue;
+    }
     const client = clientsByUuid.get(managed.uuid);
     if (!client) continue;
     const numField = (...keys: string[]) => {
@@ -221,8 +249,8 @@ export function subscriptionUserinfo(
       }
       return 0;
     };
-    sumUp += numField("traffic_up", "trafficUp", "netTrafficUp");
-    sumDown += numField("traffic_down", "trafficDown", "netTrafficDown");
+    sumUp += numField("traffic_up", "trafficUp", "netTrafficUp", "effective_up");
+    sumDown += numField("traffic_down", "trafficDown", "netTrafficDown", "effective_down");
     sumLimit += numField("traffic_limit", "trafficLimit");
   }
   if (sumLimit === 0) return "";

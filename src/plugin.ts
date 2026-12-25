@@ -10,7 +10,6 @@ import {
   enabledProtocols,
 } from "./lib/singbox.js";
 import {
-  fetchSubscriptionName,
   isInvalidNode,
   syncAirportSubscription,
 } from "./lib/airport.js";
@@ -28,6 +27,7 @@ import {
 } from "./lib/clash.js";
 import {
   AGENT_CONFIG,
+  AGENT_CONFIG_NEW,
   AGENT_WORKDIR,
   SCRIPT_DIR,
   deployScript,
@@ -53,7 +53,7 @@ const server = globalThis.require("server") as PluginServer;
 type DynCall = (method: string, params?: unknown) => Promise<any>;
 const dynCall = server.call as unknown as DynCall;
 
-const VERSION = "0.2.0";
+const VERSION = "0.3.0";
 // bump on state shape changes
 const STATE_FILE = "state.json";
 
@@ -96,6 +96,11 @@ function loadState(): void {
     storageOk = true;
   } catch (error) {
     console.error("[nodebridge] failed to load state, starting fresh:", error);
+    // Preserve the corrupt file for manual recovery instead of silently
+    // overwriting it on the next save.
+    try {
+      fsLike.renameSync(statePath, `${statePath}.corrupt`);
+    } catch { /* best effort */ }
     state = defaultState();
     storageOk = true;
   }
@@ -109,6 +114,7 @@ function saveState(): void {
     fsLike.renameSync(tmp, statePath);
   } catch (error) {
     console.error("[nodebridge] failed to save state:", error);
+    storageOk = false;
   }
 }
 
@@ -141,7 +147,39 @@ async function fetchClients(): Promise<Map<string, KomariNodeInfo>> {
   } catch (error) {
     console.error("[nodebridge] listClients failed:", error);
   }
+  // Cache last-seen IPs for managed nodes so subscriptions keep a fallback
+  // address when a live client record temporarily lacks one.
+  let cacheChanged = false;
+  for (const client of map.values()) {
+    const managed = state.nodes[client.uuid];
+    if (!managed) continue;
+    const v4 = String(client.ipv4 ?? "").trim();
+    const v6 = String(client.ipv6 ?? "").trim();
+    if (v4 && v4 !== managed.lastIpv4) { managed.lastIpv4 = v4; cacheChanged = true; }
+    if (v6 && v6 !== managed.lastIpv6) { managed.lastIpv6 = v6; cacheChanged = true; }
+  }
+  if (cacheChanged) saveState();
   return map;
+}
+
+/** Build Subscription-Userinfo from Komari's per-node traffic API. */
+async function buildUserinfo(clients: Map<string, KomariNodeInfo>): Promise<string> {
+  const traffic = new Map<string, { up: number; down: number; limit: number }>();
+  for (const node of Object.values(state.nodes)) {
+    if (node.role === 0) continue;
+    try {
+      const r = await dynCall("admin:getClientTraffic", { uuid: node.uuid });
+      if (r && typeof r === "object") {
+        const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+        traffic.set(node.uuid, {
+          up: num(r.effective_up),
+          down: num(r.effective_down),
+          limit: num(r.traffic_limit),
+        });
+      }
+    } catch { /* fall back to client-object fields */ }
+  }
+  return subscriptionUserinfo(state, clients, traffic);
 }
 
 async function execOnNode(
@@ -227,8 +265,26 @@ function principalType(req: PluginRequest): string {
 }
 
 function isAdminCaller(req: PluginRequest): boolean {
-  const t = principalType(req);
-  return t === "user" || t === "api_key";
+  const principal = req.context.principal;
+  if (!principal) return false;
+  if (principal.type === "user") return true;
+  if (principal.type === "api_key") {
+    // Scoped API keys carry their scopes in roles; only unscoped/full-access
+    // keys (no roles) or explicit admin keys may drive deployment routes.
+    const roles = principal.roles;
+    if (!roles || roles.length === 0) return true;
+    return roles.includes("admin");
+  }
+  return false;
+}
+
+function constantTimeEqual(a: string, b: string): boolean {
+  let diff = a.length ^ b.length;
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    diff |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0);
+  }
+  return diff === 0;
 }
 
 function requireAdmin(req: PluginRequest, res: PluginResponse): boolean {
@@ -277,7 +333,7 @@ async function checkSubToken(req: PluginRequest, res: PluginResponse): Promise<b
     sendText(res, 503, "subscription token is not configured");
     return false;
   }
-  if ((req.query.token ?? "") !== subToken) {
+  if (!constantTimeEqual(req.query.token ?? "", subToken)) {
     sendText(res, 403, "Invalid Token");
     return false;
   }
@@ -295,12 +351,16 @@ function setSubHeaders(res: PluginResponse, userinfo: string): void {
 // Airport sync (shared by admin endpoints and cron)
 // ---------------------------------------------------------------------------
 
-async function syncAirportById(id: string): Promise<{ ok: boolean; error?: string; count?: number }> {
+const airportSyncInFlight = new Set<string>();
+
+async function syncAirportById(id: string): Promise<{ ok: boolean; error?: string; count?: number; title?: string }> {
   const sub = state.airportSubs.find((s) => s.id === id);
   if (!sub) return { ok: false, error: "airport subscription not found" };
+  if (airportSyncInFlight.has(id)) return { ok: false, error: "sync already in progress" };
+  airportSyncInFlight.add(id);
   try {
-    const { traffic, items } = await syncAirportSubscription(sub.url);
-    if (items.length === 0) return { ok: false, error: "subscription returned no parseable nodes" };
+    const { traffic, items, title } = await syncAirportSubscription(sub.url);
+    if (items.length === 0) return { ok: false, error: "subscription returned no parseable nodes", title };
 
     const statusByName = new Map<string, RoutingType>();
     for (const old of state.airportNodes) {
@@ -320,16 +380,23 @@ async function syncAirportById(id: string): Promise<{ ok: boolean; error?: strin
         originalIndex: index,
       });
     });
+    if (next.length === 0) {
+      return { ok: false, error: "all nodes were filtered as invalid; keeping previous nodes", title };
+    }
     state.airportNodes = [...state.airportNodes.filter((n) => n.subId !== id), ...next];
-    sub.upload = traffic.upload;
-    sub.download = traffic.download;
-    sub.total = traffic.total;
-    sub.expire = traffic.expire;
+    // Merge traffic by presence: missing header fields keep previous values.
+    if (traffic.upload !== undefined) sub.upload = traffic.upload;
+    if (traffic.download !== undefined) sub.download = traffic.download;
+    if (traffic.total !== undefined) sub.total = traffic.total;
+    if (traffic.expire !== undefined) sub.expire = traffic.expire;
+    if (!sub.name && title) sub.name = title;
     sub.updatedAt = new Date().toISOString();
     saveState();
-    return { ok: true, count: next.length };
+    return { ok: true, count: next.length, title };
   } catch (error) {
     return { ok: false, error: errText(error).message as string };
+  } finally {
+    airportSyncInFlight.delete(id);
   }
 }
 
@@ -401,7 +468,7 @@ server.route("GET", "/nodebridge/sub/clash", async (req, res) => {
   const body = renderClashConfig(state, { baseUrl, token: subToken });
   res.statusCode = 200;
   res.setHeader("Content-Type", "text/yaml; charset=utf-8");
-  setSubHeaders(res, subscriptionUserinfo(state, clients));
+  setSubHeaders(res, await buildUserinfo(clients));
   res.end(body);
 });
 
@@ -411,7 +478,7 @@ for (const bucket of [1, 2] as const) {
     const clients = await fetchClients();
     res.statusCode = 200;
     res.setHeader("Content-Type", "text/yaml; charset=utf-8");
-    setSubHeaders(res, subscriptionUserinfo(state, clients));
+    setSubHeaders(res, await buildUserinfo(clients));
     res.end(renderRawProviderYaml(state, clients, bucket));
   });
 }
@@ -421,7 +488,7 @@ server.route("GET", "/nodebridge/sub/v2ray", async (req, res) => {
   const clients = await fetchClients();
   res.statusCode = 200;
   res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  setSubHeaders(res, subscriptionUserinfo(state, clients));
+  setSubHeaders(res, await buildUserinfo(clients));
   res.end(generateV2RayBase64(state, clients));
 });
 
@@ -477,8 +544,9 @@ server.route("GET", "/nodebridge/admin/state", async (req, res) => {
     })),
     nodes: Object.values(state.nodes).map(maskNode),
     airportSubs: state.airportSubs,
-    airportNodes: state.airportNodes,
-    customNodes: state.customNodes,
+    // Share links carry credentials; the admin UI does not need them here.
+    airportNodes: state.airportNodes.map((n) => ({ ...n, link: "" })),
+    customNodes: state.customNodes.map((n) => ({ ...n, link: "" })),
     clash: state.clash,
     settings: state.settings,
   });
@@ -550,6 +618,19 @@ server.route("POST", "/nodebridge/admin/node/config", async (req, res) => {
   const uuid = String(body.uuid ?? "").trim();
   if (!uuid) { sendJson(res, 400, { error: "uuid is required" }); return; }
 
+  const rawCustomIp = (body.protocols as any)?.custom_ip;
+  if (typeof rawCustomIp === "string" && rawCustomIp.trim()) {
+    const cip = rawCustomIp.trim();
+    if (/[\s/]/.test(cip) || cip.includes("://")) {
+      sendJson(res, 400, { error: "custom_ip must be a bare IP or domain (no scheme, path or port)" });
+      return;
+    }
+    if (!cip.startsWith("[") && (cip.match(/:/g) ?? []).length === 1) {
+      sendJson(res, 400, { error: "custom_ip must be a bare IP or domain without a port" });
+      return;
+    }
+  }
+
   const node = ensureManagedNode(state, uuid);
   if (body.role !== undefined) {
     const role = typeof body.role === "number" ? body.role : parseInt(String(body.role), 10);
@@ -562,6 +643,7 @@ server.route("POST", "/nodebridge/admin/node/config", async (req, res) => {
   }
   if (body.protocols && typeof body.protocols === "object") {
     const incoming = normalizeProtocolConfig(body.protocols);
+    incoming.custom_ip = incoming.custom_ip.trim().replace(/^\[|\]$/g, "");
     restoreSecrets(incoming, node.protocols);
     node.protocols = incoming;
   }
@@ -642,6 +724,10 @@ server.route("POST", "/nodebridge/admin/deploy/probe", async (req, res) => {
   if (!uuid) { sendJson(res, 400, { error: "uuid is required" }); return; }
   try {
     const result = await runScriptOnNode(uuid, "probe.sh", probeScript(), 20);
+    if (result.asyncOnly) {
+      sendJson(res, 200, { ok: false, asyncOnly: true, taskId: result.taskId, note: "probe still running on agent; poll /nodebridge/admin/task" });
+      return;
+    }
     sendJson(res, 200, { ok: result.exitCode === 0, probe: parseKvLines(result.output), output: result.output.slice(-2000) });
   } catch (error) {
     sendJson(res, 502, { error: errText(error).message });
@@ -654,7 +740,12 @@ server.route("POST", "/nodebridge/admin/deploy/install", async (req, res) => {
   try { body = parseBody(req); } catch (error) { sendJson(res, 400, { error: errText(error).message }); return; }
   const uuid = String(body.uuid ?? "").trim();
   if (!uuid) { sendJson(res, 400, { error: "uuid is required" }); return; }
-  const pinned = typeof body.version === "string" ? body.version : "";
+  let pinned = typeof body.version === "string" ? body.version.trim() : "";
+  if (pinned && !/^v?\d+\.\d+\.\d+$/.test(pinned)) {
+    sendJson(res, 400, { error: "version must look like v1.13.2 or 1.13.2" });
+    return;
+  }
+  if (pinned && !pinned.startsWith("v")) pinned = `v${pinned}`;
   try {
     // Async: downloads can exceed the sync window. UI polls /admin/task.
     const result = await runScriptOnNode(uuid, "install.sh", installScript(pinned), 0);
@@ -672,6 +763,10 @@ server.route("POST", "/nodebridge/admin/deploy/status", async (req, res) => {
   if (!uuid) { sendJson(res, 400, { error: "uuid is required" }); return; }
   try {
     const result = await runScriptOnNode(uuid, "status.sh", statusScript(), 20);
+    if (result.asyncOnly) {
+      sendJson(res, 200, { ok: false, asyncOnly: true, taskId: result.taskId, note: "status still running on agent; poll /nodebridge/admin/task" });
+      return;
+    }
     const status = parseKvLines(result.output);
     const node = state.nodes[uuid];
     if (node && status.VERSION) {
@@ -699,8 +794,15 @@ server.route("POST", "/nodebridge/admin/deploy", async (req, res) => {
     const configJson = JSON.stringify(generateSingboxConfig(node.protocols), null, 2);
     const configHash = hashString(configJson);
     await execOnNode(uuid, `mkdir -p ${SCRIPT_DIR} ${AGENT_WORKDIR}`, 10);
-    await dynCall("admin:fileWrite", { uuid, path: AGENT_CONFIG, content: configJson });
+    await dynCall("admin:fileWrite", { uuid, path: AGENT_CONFIG_NEW, content: configJson });
     const result = await runScriptOnNode(uuid, "deploy.sh", deployScript(needsSelfSignedCert(node.protocols)), 60);
+    if (result.asyncOnly) {
+      sendJson(res, 200, {
+        ok: false, asyncOnly: true, taskId: result.taskId,
+        note: "deploy still running on agent (sync wait timed out); poll the task, then re-check status — do not redeploy concurrently",
+      });
+      return;
+    }
     const kv = parseKvLines(result.output);
     const ok = result.exitCode === 0 && kv.DEPLOY_OK === "1";
     node.deployed = {
@@ -725,6 +827,10 @@ server.route("POST", "/nodebridge/admin/deploy/remove", async (req, res) => {
   if (!uuid) { sendJson(res, 400, { error: "uuid is required" }); return; }
   try {
     const result = await runScriptOnNode(uuid, "remove.sh", removeScript(body.clean === true), 30);
+    if (result.asyncOnly) {
+      sendJson(res, 200, { ok: false, asyncOnly: true, taskId: result.taskId, note: "remove still running on agent; poll /nodebridge/admin/task" });
+      return;
+    }
     const kv = parseKvLines(result.output);
     const ok = result.exitCode === 0 && kv.REMOVE_OK === "1";
     if (ok && state.nodes[uuid]) {
@@ -767,8 +873,7 @@ server.route("POST", "/nodebridge/admin/airport/add", async (req, res) => {
   try { body = parseBody(req); } catch (error) { sendJson(res, 400, { error: errText(error).message }); return; }
   const url = String(body.url ?? "").trim();
   if (!url) { sendJson(res, 400, { error: "url is required" }); return; }
-  let name = String(body.name ?? "").trim();
-  if (!name) name = (await fetchSubscriptionName(url)) || "机场订阅";
+  const name = String(body.name ?? "").trim();
   const sub = {
     id: newId(), name, url,
     upload: 0, download: 0, total: 0, expire: 0,
@@ -776,7 +881,13 @@ server.route("POST", "/nodebridge/admin/airport/add", async (req, res) => {
   };
   state.airportSubs.push(sub);
   saveState();
+  // syncAirportById fills sub.name from response titles when empty; avoid a
+  // separate pre-flight request against (possibly one-time) subscription URLs.
   const sync = await syncAirportById(sub.id);
+  if (!sub.name) {
+    sub.name = sync.title || "机场订阅";
+    saveState();
+  }
   sendJson(res, 200, { ok: sync.ok, sync, sub });
 });
 
@@ -890,6 +1001,36 @@ server.route("POST", "/nodebridge/admin/clash/save", async (req, res) => {
   if (!requireAdmin(req, res)) return;
   let body: Record<string, any>;
   try { body = parseBody(req); } catch (error) { sendJson(res, 400, { error: errText(error).message }); return; }
+  // Names become YAML keys and rule targets in Mihomo; reject anything that
+  // would corrupt the config or collide with built-ins before mutating state.
+  {
+    const nameProblems: string[] = [];
+    const badName = (n: unknown): boolean =>
+      typeof n !== "string" || !n || /[,\:#[\]{}"'\\\n\r\u0000-\u001f]/.test(n) || n.startsWith("-");
+    const checkNames = (kind: string, list: unknown, reserved?: Set<string>) => {
+      if (!Array.isArray(list)) return;
+      const seen = new Set<string>();
+      for (const item of list) {
+        const n = (item as any)?.name;
+        if (badName(n)) { nameProblems.push(`${kind} 名称非法: ${String(n)}`); continue; }
+        if (seen.has(n)) nameProblems.push(`${kind} 名称重复: ${n}`);
+        seen.add(n);
+        if (reserved?.has(n)) nameProblems.push(`${kind} 名称与内置冲突: ${n}`);
+      }
+    };
+    const builtinModuleNames = new Set(loadModuleCatalog().modules.map((m) => m.name));
+    const RESERVED_GROUPS = new Set(["总模式", "🇨🇳 大陆", "⛔️ 拒绝连接", "💠 中转选择", "订阅更新", "DNS连接", "漏网之鱼"]);
+    checkNames("自定义模块", body.customModules, builtinModuleNames);
+    const customModuleNames = new Set<string>(builtinModuleNames);
+    if (Array.isArray(body.customModules)) {
+      for (const m of body.customModules) if (typeof m?.name === "string") customModuleNames.add(m.name);
+    }
+    checkNames("自定义代理组", body.customProxyRules, new Set([...RESERVED_GROUPS, ...customModuleNames]));
+    if (nameProblems.length) {
+      sendJson(res, 400, { error: nameProblems.join("; ") });
+      return;
+    }
+  }
   if (Array.isArray(body.activeModules)) {
     state.clash.activeModules = body.activeModules.filter((x: unknown) => typeof x === "string");
   }
@@ -942,8 +1083,20 @@ server.registerRPC("plugin:nodebridgeHealth", () => ({
   customNodes: state.customNodes.length,
 }));
 
+let airportCronCursor = 0;
+
 server.cron("@every 30m", async () => {
-  for (const sub of [...state.airportSubs]) {
+  const subs = [...state.airportSubs];
+  if (subs.length === 0) return;
+  // Stay comfortably inside the plugin execution timeout; rotate the start
+  // point so every subscription gets synced across rounds.
+  const deadline = Date.now() + 90_000;
+  const start = airportCronCursor % subs.length;
+  let processed = 0;
+  for (let i = 0; i < subs.length; i++) {
+    if (Date.now() > deadline) break;
+    const sub = subs[(start + i) % subs.length];
+    processed++;
     try {
       const result = await syncAirportById(sub.id);
       if (!result.ok) console.warn(`[nodebridge] airport sync failed for ${sub.name}: ${result.error}`);
@@ -951,6 +1104,7 @@ server.cron("@every 30m", async () => {
       console.error("[nodebridge] airport sync cron error:", error);
     }
   }
+  airportCronCursor = (start + processed) % subs.length;
 });
 
 console.log(`[nodebridge] loaded v${VERSION}, storageOk=${storageOk}`);

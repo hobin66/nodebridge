@@ -56,8 +56,10 @@ export function parseCustomRules(raw: string): string {
   const result: string[] = [];
   for (const rawLine of raw.split("\r\n").join("\n").split("\n")) {
     let line = rawLine.trim();
-    if (line === "" || line.startsWith("#") || line.startsWith("//") || line.includes(",")) {
-      if (line !== "") result.push(line);
+    if (line === "" || line.startsWith("#") || line.startsWith("//")) continue;
+    if (line.includes(",")) {
+      // Full classical rule written by the user: pass through untouched.
+      result.push(line);
       continue;
     }
     const schemeIdx = line.indexOf("://");
@@ -65,11 +67,16 @@ export function parseCustomRules(raw: string): string {
     if (isIpOrCidr(line)) {
       if (!line.includes("/")) line += line.includes(":") ? "/128" : "/32";
       result.push(line.includes(":") ? `IP-CIDR6,${line}` : `IP-CIDR,${line}`);
-    } else {
-      const slash = line.indexOf("/");
-      if (slash !== -1) line = line.slice(0, slash);
-      result.push(`DOMAIN-SUFFIX,${line}`);
+      continue;
     }
+    // Looks like an IP literal but is not a valid one (e.g. 999.1.1.1): drop
+    // the line instead of emitting a never-matching DOMAIN-SUFFIX rule.
+    if (/^\d+\.\d+\.\d+\.\d+(\/\d+)?$/.test(line)) continue;
+    const slash = line.indexOf("/");
+    if (slash !== -1) line = line.slice(0, slash);
+    if (line.startsWith("*.")) line = line.slice(2);
+    if (!/^[A-Za-z0-9_.\-]+$/.test(line) || line.startsWith(".") || line.endsWith(".")) continue;
+    result.push(`DOMAIN-SUFFIX,${line}`);
   }
   return result.join("\n");
 }
@@ -123,6 +130,28 @@ export function validCustomProxyRules(state: NodeBridgeState): CustomProxyRule[]
     .map((p) => ({ ...p, icon: p.icon ? getEmojiURL(p.icon) : p.icon }));
 }
 
+/**
+ * Group/module names flow into YAML keys, rule targets and file paths.
+ * Strip every character that would corrupt one of those contexts
+ * (commas split rules, ':'/'#' break YAML, quotes break scalars, '/'
+ * escapes the rules directory). Applied consistently at render time so
+ * group name, provider key and rule target always match.
+ */
+export function sanitizeGroupName(name: string): string {
+  const cleaned = name
+    .replace(/[,\:#[\]{}"'\\\u0000-\u001f]/g, "_")
+    .replace(/\//g, "_")
+    .trim()
+    .replace(/^[-_ ]+/, "")
+    .trim();
+  return cleaned || "未命名组";
+}
+
+/** JSON string escaping is valid YAML double-quoted scalar syntax. */
+function yamlDQ(s: string): string {
+  return JSON.stringify(s);
+}
+
 export function renderClashConfig(state: NodeBridgeState, opts: RenderOptions): string {
   const { baseUrl, token } = opts;
   const relayUrl = `${baseUrl}/nodebridge/sub/raw/1?token=${token}`;
@@ -132,10 +161,20 @@ export function renderClashConfig(state: NodeBridgeState, opts: RenderOptions): 
 
   const dnsPolicyList = ["CN_域"];
   for (const m of activeModules) {
-    if (m.name === "Apple") dnsPolicyList.push("Apple_域");
-    if (m.name === "Microsoft") dnsPolicyList.push("Microsoft_域");
+    // Only reference rule-sets that will actually be generated below.
+    if (m.name === "Apple" && m.domain_url) dnsPolicyList.push("Apple_域");
+    if (m.name === "Microsoft" && m.domain_url) dnsPolicyList.push("Microsoft_域");
   }
   const dnsPolicyStr = dnsPolicyList.join(",");
+
+  // fake-ip-filter may only reference defined rule-sets.
+  const fakeIpFilterLines = [
+    `    - "RULE-SET:CN_域"`,
+    `    - "RULE-SET:Private_域"`,
+    ...(activeModules.some((m) => m.name === "GoogleFCM" && m.domain_url)
+      ? [`    - "RULE-SET:GoogleFCM_域"`]
+      : []),
+  ].join("\n");
 
   const proxiesInterval = state.settings.proxiesInterval || 3600;
   const rulesInterval = state.settings.rulesInterval || 300;
@@ -165,7 +204,6 @@ unified-delay: true
 tcp-concurrent: true
 log-level: silent
 find-process-mode: always
-global-client-fingerprint: chrome
 
 # NodeBridge 订阅 — 直连/落地双 provider；落地通过 dialer-proxy 走中转
 proxy-providers:
@@ -232,9 +270,7 @@ dns:
   enhanced-mode: fake-ip
   fake-ip-range: 172.20.0.1/16
   fake-ip-filter:
-    - "RULE-SET:CN_域"
-    - "RULE-SET:Private_域"
-    - "RULE-SET:GoogleFCM_域"
+${fakeIpFilterLines}
     - "+.3gppnetwork.org"
     - "+.xtracloud.net"
   direct-nameserver:
@@ -291,8 +327,9 @@ proxy-groups:
 
   for (const m of activeModules) {
     if (m.type === "reject") continue;
-    L.push(`  - name: ${m.name}`);
-    if (m.icon) L.push(`    icon: "${m.icon}"`);
+    const mn = sanitizeGroupName(m.name);
+    L.push(`  - name: ${yamlDQ(mn)}`);
+    if (m.icon) L.push(`    icon: ${yamlDQ(getEmojiURL(m.icon))}`);
     L.push(`    <<: *proxy_groups`);
   }
 
@@ -307,8 +344,9 @@ proxy-groups:
 
   for (const p of customProxies) {
     const icon = p.icon || "https://cdn.jsdelivr.net/gh/GitMetaio/Surfing@rm/Home/icon/User.svg";
-    L.push(`  - name: ${p.name}
-    icon: "${icon}"
+    const pn = sanitizeGroupName(p.name);
+    L.push(`  - name: ${yamlDQ(pn)}
+    icon: ${yamlDQ(icon)}
     <<: *proxy_groups
 `);
   }
@@ -332,11 +370,12 @@ rule-providers:
 `);
 
   for (const p of customProxies) {
-    L.push(`  ${p.name}_自定义分流:
+    const pn = sanitizeGroupName(p.name);
+    L.push(`  ${yamlDQ(`${pn}_自定义分流`)}:
     <<: *Classical
     interval: ${rulesInterval}
     url: "${baseUrl}/nodebridge/sub/rules/proxy/${p.id}?token=${token}"
-    path: ./rules/${p.name}_Custom.list
+    path: ./rules/${pn}_Custom.list
 `);
   }
 
@@ -365,26 +404,27 @@ rule-providers:
 `);
 
   for (const m of activeModules) {
+    const mn = sanitizeGroupName(m.name);
     if (m.domain_url) {
-      L.push(`  ${m.name}_域:
+      L.push(`  ${yamlDQ(`${mn}_域`)}:
     <<: *Domain
-    path: ./rules/${m.name}_Domain.mrs
-    url: "${m.domain_url}"
+    path: ./rules/${mn}_Domain.mrs
+    url: ${yamlDQ(m.domain_url)}
 `);
     }
     if (m.ip_url) {
-      L.push(`  ${m.name}_IP:
+      L.push(`  ${yamlDQ(`${mn}_IP`)}:
     <<: *IPCIDR
-    path: ./rules/${m.name}_IP.mrs
-    url: "${m.ip_url}"
+    path: ./rules/${mn}_IP.mrs
+    url: ${yamlDQ(m.ip_url)}
 `);
     }
     if (m.url) {
-      L.push(`  ${m.name}_用户自定义:
+      L.push(`  ${yamlDQ(`${mn}_用户自定义`)}:
     <<: *Classical
     interval: ${rulesInterval}
-    path: ./rules/${m.name}_User_Custom.yaml
-    url: "${m.url}"
+    path: ./rules/${mn}_User_Custom.yaml
+    url: ${yamlDQ(m.url)}
 `);
     }
   }
@@ -396,14 +436,16 @@ rule-providers:
 
   for (const m of activeModules) {
     if (m.type !== "reject") continue;
+    const mn = sanitizeGroupName(m.name);
     for (const rule of m.extra_rules ?? []) L.push(`  - ${rule},⛔️ 拒绝连接`);
-    if (m.domain_url) L.push(`  - RULE-SET,${m.name}_域,⛔️ 拒绝连接`);
-    if (m.ip_url) L.push(`  - RULE-SET,${m.name}_IP,⛔️ 拒绝连接`);
-    if (m.url) L.push(`  - RULE-SET,${m.name}_用户自定义,⛔️ 拒绝连接`);
+    if (m.domain_url) L.push(`  - RULE-SET,${mn}_域,⛔️ 拒绝连接`);
+    if (m.ip_url) L.push(`  - RULE-SET,${mn}_IP,⛔️ 拒绝连接`);
+    if (m.url) L.push(`  - RULE-SET,${mn}_用户自定义,⛔️ 拒绝连接`);
   }
 
   for (const p of customProxies) {
-    L.push(`  - RULE-SET,${p.name}_自定义分流,${p.name}`);
+    const pn = sanitizeGroupName(p.name);
+    L.push(`  - RULE-SET,${pn}_自定义分流,${pn}`);
   }
 
   L.push(`  - DST-PORT,53,🌐 DNS_Hijack
@@ -412,10 +454,11 @@ rule-providers:
 
   for (const m of activeModules) {
     if (m.type === "reject") continue;
-    for (const rule of m.extra_rules ?? []) L.push(`  - ${rule},${m.name}`);
-    if (m.domain_url) L.push(`  - RULE-SET,${m.name}_域,${m.name}`);
-    if (m.ip_url) L.push(`  - RULE-SET,${m.name}_IP,${m.name}`);
-    if (m.url) L.push(`  - RULE-SET,${m.name}_用户自定义,${m.name}`);
+    const mn = sanitizeGroupName(m.name);
+    for (const rule of m.extra_rules ?? []) L.push(`  - ${rule},${mn}`);
+    if (m.domain_url) L.push(`  - RULE-SET,${mn}_域,${mn}`);
+    if (m.ip_url) L.push(`  - RULE-SET,${mn}_IP,${mn}`);
+    if (m.url) L.push(`  - RULE-SET,${mn}_用户自定义,${mn}`);
   }
 
   L.push(`  - DOMAIN,browserleaks.com,漏网之鱼

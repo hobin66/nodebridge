@@ -284,6 +284,7 @@ async function nodeAction(uuid, act, btn, roleSelect) {
     if (act === "probe") {
       setBusy(btn, true, "探测中…");
       const r = await postJson("/nodebridge/admin/deploy/probe", { uuid });
+      if (await handleAsync(r, uuid, label, /PROBE_OK=1/, () => postJson("/nodebridge/admin/deploy/probe", { uuid }))) return;
       nodeOut("[" + label + "] 探测\n" + JSON.stringify(r.probe, null, 2) + "\n" + (r.output || ""));
       return;
     }
@@ -292,19 +293,21 @@ async function nodeAction(uuid, act, btn, roleSelect) {
       setBusy(btn, true, "下发中…");
       const r = await postJson("/nodebridge/admin/deploy/install", { uuid });
       nodeOut("[" + label + "] 安装任务已下发 taskId=" + (r.taskId || "?") + "，轮询中…");
-      await pollTask(r.taskId, uuid, label);
+      await pollTask(r.taskId, uuid, label, /INSTALL_OK=1/);
       return;
     }
     if (act === "deploy") {
       if (!confirm("把当前配置部署到 " + label + " 并重启 sing-box？")) return;
       setBusy(btn, true, "部署中…");
       const r = await postJson("/nodebridge/admin/deploy", { uuid });
+      if (await handleAsync(r, uuid, label, /DEPLOY_OK=1/, () => postJson("/nodebridge/admin/deploy/status", { uuid }))) return;
       nodeOut("[" + label + "] 部署 " + (r.ok ? "成功" : "失败") + "\n" + (r.output || JSON.stringify(r.deploy || {})));
       return;
     }
     if (act === "status") {
       setBusy(btn, true, "查询中…");
       const r = await postJson("/nodebridge/admin/deploy/status", { uuid });
+      if (await handleAsync(r, uuid, label, /STATUS_OK=1/, () => postJson("/nodebridge/admin/deploy/status", { uuid }))) return;
       nodeOut("[" + label + "] 状态\n" + JSON.stringify(r.status, null, 2));
       return;
     }
@@ -329,6 +332,7 @@ async function nodeAction(uuid, act, btn, roleSelect) {
       if (!confirm(clean ? "彻底清除 " + label + " 上的 sing-box 服务与文件？" : "停用 " + label + " 上的 sing-box 服务（保留文件）？")) return;
       setBusy(btn, true, "卸载中…");
       const r = await postJson("/nodebridge/admin/deploy/remove", { uuid, clean });
+      if (await handleAsync(r, uuid, label, /REMOVE_OK=1/, null)) return;
       nodeOut("[" + label + "] 卸载 " + (r.ok ? "完成" : "失败") + "\n" + (r.output || ""));
       await reload();
       return;
@@ -340,21 +344,38 @@ async function nodeAction(uuid, act, btn, roleSelect) {
   }
 }
 
-async function pollTask(taskId, uuid, label) {
+async function handleAsync(r, uuid, label, okPattern, rerun) {
+  if (!r || !r.asyncOnly) return false;
+  nodeOut("[" + label + "] 同步等待超时，任务已在 agent 上异步执行 (taskId=" + (r.taskId || "?") + ")，轮询确认中…请勿重复下发同一操作。");
+  await pollTask(r.taskId, uuid, label, okPattern);
+  if (rerun) {
+    try {
+      const r2 = await rerun();
+      nodeOut("[" + label + "] 复查结果\n" + JSON.stringify(r2, null, 2).slice(0, 2500));
+    } catch (err) {
+      nodeOut("[" + label + "] 复查失败: " + err.message);
+    }
+  }
+  await reload();
+  return true;
+}
+
+async function pollTask(taskId, uuid, label, okPattern) {
   if (!taskId) { nodeOut("[" + label + "] 未拿到 taskId（服务端可能直接同步完成或不支持异步任务），请点「状态」确认。"); return; }
+  const okRe = okPattern || /INSTALL_OK=1/;
   for (let i = 0; i < 40; i++) {
     await new Promise((r) => setTimeout(r, 3000));
     try {
       const r = await api("/nodebridge/admin/task?taskId=" + encodeURIComponent(taskId) + "&uuid=" + encodeURIComponent(uuid));
       const text = JSON.stringify(r.task || {});
-      nodeOut("[" + label + "] 安装轮询中…\n" + text.slice(-1500));
-      if (/INSTALL_OK=1/.test(text)) {
-        nodeOut("[" + label + "] sing-box 安装完成。\n" + text.slice(-1500));
+      nodeOut("[" + label + "] 任务轮询中…\n" + text.slice(-1500));
+      if (okRe.test(text)) {
+        nodeOut("[" + label + "] 任务已完成。\n" + text.slice(-1500));
         await reload();
         return;
       }
-      if (/INSTALL_ERROR/.test(text)) {
-        nodeOut("[" + label + "] 安装失败，输出含 INSTALL_ERROR，详见上。");
+      if (/ERROR=/.test(text)) {
+        nodeOut("[" + label + "] 任务失败，输出含 ERROR，详见上。");
         return;
       }
     } catch (err) {
@@ -362,7 +383,7 @@ async function pollTask(taskId, uuid, label) {
       return;
     }
   }
-  nodeOut("[" + label + "] 轮询超时（约 2 分钟），请稍后点「状态」确认安装结果。");
+  nodeOut("[" + label + "] 轮询超时（约 2 分钟），请稍后点「状态」确认结果。");
 }
 
 // 配置面板

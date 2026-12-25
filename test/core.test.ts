@@ -192,7 +192,7 @@ test("clash config rendering wires providers, rules and custom groups", () => {
   assert.ok(yaml.includes("https://komari.example.com/nodebridge/sub/raw/1?token=tok123"));
   assert.ok(yaml.includes("https://komari.example.com/nodebridge/sub/raw/2?token=tok123"));
   assert.match(yaml, /dialer-proxy: '💠 中转选择'/);
-  assert.ok(yaml.includes("- name: Telegram"));
+  assert.ok(yaml.includes('- name: "Telegram"'));
   assert.ok(yaml.includes("RULE-SET,我的组_自定义分流,我的组"));
   assert.match(yaml, /RULE-SET,CN_域,🇨🇳 大陆/);
   assert.match(yaml, /MATCH,漏网之鱼/);
@@ -223,4 +223,200 @@ test("generated shell scripts are syntactically valid sh", () => {
   assert.match(deployScript(true), /nodebridge-singbox\.service/);
   assert.match(deployScript(true), /openssl req -x509/);
   assert.match(installScript(""), /sing-box\/releases\/download/);
+});
+
+// --- Regression tests from independent audit (links + airport) ---
+
+test("IPv6 servers are bracket-stripped in URL branches (audit S3)", () => {
+  const v = parseLinkToClashNode("vless://11111111-2222-3333-4444-555555555555@[2001:db8::5]:443?security=tls&sni=x#V6");
+  assert.equal(v?.server, "2001:db8::5");
+  const t = parseLinkToClashNode("trojan://pw@[2001:db8::6]:443?sni=x#V6");
+  assert.equal(t?.server, "2001:db8::6");
+  const s = parseLinkToClashNode(`ss://${b64EncodeText("aes-256-gcm:pw")}@[2001:db8::7]:8388#V6`);
+  assert.equal(s?.server, "2001:db8::7");
+});
+
+test("SS plugin param parsed; fragment colon no longer corrupts host (audit S1/S2)", () => {
+  const auth = b64EncodeText("aes-256-gcm:secretpass");
+  const obfs = parseLinkToClashNode(`ss://${auth}@hk.example.com:8388?plugin=obfs-local%3Bobfs%3Dhttp%3Bobfs-host%3Dcdn.example.com#ObfsNode`);
+  assert.equal(obfs?.plugin, "obfs");
+  assert.equal(obfs?.pluginOpts?.mode, "http");
+  assert.equal(obfs?.pluginOpts?.host, "cdn.example.com");
+  assert.equal(obfs?.port, 8388);
+
+  const colonName = parseLinkToClashNode(`ss://${auth}@hk.example.com:8388#HK:01-node`);
+  assert.equal(colonName?.server, "hk.example.com");
+  assert.equal(colonName?.port, 8388);
+  assert.equal(colonName?.name, "HK:01-node");
+
+  const renamed = renameNodeLink(`ss://${auth}@hk.example.com:8388#Old`, "新名字 HK:01");
+  const reparsed = parseLinkToClashNode(renamed);
+  assert.equal(reparsed?.server, "hk.example.com");
+  assert.equal(reparsed?.port, 8388);
+  assert.equal(reparsed?.name, "新名字 HK:01");
+});
+
+test("SSR right-split handles IPv6 host; rename emits raw base64url (audit I3/I5)", () => {
+  const pw = Buffer.from("secretpw", "utf8").toString("base64url");
+  const remarks = Buffer.from("SSR节点", "utf8").toString("base64url");
+  const body = Buffer.from(`2001:db8::5:8388:origin:aes-128-ctr:plain:${pw}/?remarks=${remarks}`, "utf8").toString("base64url");
+  const node = parseLinkToClashNode(`ssr://${body}`);
+  assert.equal(node?.server, "2001:db8::5");
+  assert.equal(node?.port, 8388);
+  assert.equal(node?.password, "secretpw");
+  assert.equal(node?.name, "SSR节点");
+
+  const renamed = renameNodeLink(`ssr://${body}`, "改名:节点");
+  const outer = renamed.slice("ssr://".length);
+  assert.match(outer, /^[A-Za-z0-9_-]+$/);
+  assert.equal(parseLinkToClashNode(renamed)?.name, "改名:节点");
+});
+
+test("HY2 port hopping and default ports (audit I4)", () => {
+  const hop = parseLinkToClashNode("hysteria2://letmein@example.com:123,5000-6000/?insecure=1&obfs=salamander&obfs-password=gawr&sni=www.bing.com#Hop");
+  assert.ok(hop);
+  assert.equal(hop.ports, "123,5000-6000");
+  assert.equal(hop.port, 123);
+  assert.equal(hop.obfs, "salamander");
+  assert.equal(parseLinkToClashNode("trojan://pw@h.example.com?sni=x#T")?.port, 443);
+  assert.equal(parseLinkToClashNode("vless://11111111-2222-3333-4444-555555555555@h.example.com#V")?.port, 443);
+});
+
+test("transport mapping xhttp/h2/http/mkcp and insecure aliases (audit I2/I6)", () => {
+  const x = parseLinkToClashNode("vless://11111111-2222-3333-4444-555555555555@h:443?type=xhttp&path=/xhttp&host=cdn.example.com&mode=packet-up&sni=x#X");
+  assert.equal(x?.network, "xhttp");
+  assert.equal(x?.xhttpOpts?.path, "/xhttp");
+  assert.equal(x?.xhttpOpts?.host, "cdn.example.com");
+  assert.equal(x?.xhttpOpts?.mode, "packet-up");
+
+  const h2 = parseLinkToClashNode("trojan://pw@h:443?type=h2&path=/h2path&host=cdn.example.com&insecure=1#H");
+  assert.equal(h2?.network, "h2");
+  assert.equal(h2?.h2Opts?.path, "/h2path");
+  assert.equal(h2?.skipCertVerify, true);
+
+  const vmessKcp = Buffer.from(JSON.stringify({ v: "2", ps: "K", add: "1.2.3.4", port: "443", id: "11111111-2222-3333-4444-555555555555", aid: 0, scy: "auto", net: "kcp", type: "none", host: "", path: "", tls: "", sni: "" }), "utf8").toString("base64");
+  const kcp = parseLinkToClashNode(`vmess://${vmessKcp}`);
+  assert.equal(kcp?.network, "mkcp");
+});
+
+test("airport converter keeps transport/plugin fields (audit M1)", () => {
+  const yaml = [
+    "proxies:",
+    "  - {name: T-GRPC, type: trojan, server: t.example.com, port: 443, password: pw, network: grpc, grpc-opts: {grpc-service-name: myservice}}",
+    "  - {name: V-GRPC, type: vless, server: v.example.com, port: 443, uuid: 11111111-2222-3333-4444-555555555555, network: grpc, grpc-opts: {grpc-service-name: svc2}}",
+    "  - {name: H-OBFS, type: hysteria2, server: h.example.com, port: 443, password: pw, obfs: salamander, obfs-password: gawr}",
+    "  - {name: S-PLUG, type: ss, server: s.example.com, port: 8388, cipher: aes-256-gcm, password: pw, plugin: obfs, plugin-opts: {mode: http, host: cdn.example.com}}",
+    "  - {name: R-SSR, type: ssr, server: r.example.com, port: 8388, cipher: aes-128-ctr, password: pw, protocol: origin, obfs: plain}",
+    '  - {name: S-PORTSTR, type: ss, server: s2.example.com, port: "8389", cipher: aes-256-gcm, password: pw}',
+  ].join("\n");
+  const items = parseClashYAML(yaml);
+  assert.equal(items.length, 6);
+  const byName = new Map(items.map((i) => [i.name, i]));
+  assert.equal(parseLinkToClashNode(byName.get("T-GRPC")!.link)?.grpcOpts?.["grpc-service-name"], "myservice");
+  assert.equal(parseLinkToClashNode(byName.get("V-GRPC")!.link)?.grpcOpts?.["grpc-service-name"], "svc2");
+  const hy = parseLinkToClashNode(byName.get("H-OBFS")!.link);
+  assert.equal(hy?.obfs, "salamander");
+  assert.equal(hy?.obfsPassword, "gawr");
+  const ss = parseLinkToClashNode(byName.get("S-PLUG")!.link);
+  assert.equal(ss?.plugin, "obfs");
+  assert.equal(ss?.pluginOpts?.host, "cdn.example.com");
+  const ssr = parseLinkToClashNode(byName.get("R-SSR")!.link);
+  assert.equal(ssr?.type, "ssr");
+  assert.equal(ssr?.server, "r.example.com");
+  assert.equal(byName.get("S-PORTSTR")?.port, 8389);
+});
+
+test("traffic merge is presence-based; sync falls back to first response body (audit M2/M3)", async () => {
+  const partial = parseSubscriptionUserinfo("total=5000");
+  assert.equal(partial.total, 5000);
+  assert.equal(partial.upload, undefined);
+
+  const { syncAirportSubscription } = await import("../src/lib/airport.js");
+  let call = 0;
+  const fakeFetch = (async () => {
+    call++;
+    if (call === 1) {
+      return new Response("proxies:\n  - {name: F1, type: ss, server: f.example.com, port: 8388, cipher: aes-256-gcm, password: pw}\n", {
+        status: 200,
+        headers: { "Subscription-Userinfo": "upload=10; download=20; total=1000; expire=1893456000" },
+      });
+    }
+    return new Response("blocked", { status: 403 });
+  }) as typeof fetch;
+  const synced = await syncAirportSubscription("https://example.com/sub", fakeFetch);
+  assert.equal(synced.items.length, 1);
+  assert.equal(synced.items[0].name, "F1");
+  assert.equal(synced.traffic.total, 1000);
+});
+
+test("deploy/install scripts carry audit hardening markers", () => {
+  assert.match(installScript('v1.0.0"; echo INJECTED; #'), /invalid version tag/);
+  const deploy = deployScript(true);
+  assert.match(deploy, /config\.json\.new/);
+  assert.match(deploy, /StartLimitBurst=5/);
+  assert.match(deploy, /respawn_max=5/);
+  assert.match(deploy, /CONFIG_RESTORED/);
+});
+
+// --- Regression tests from Clash/Mihomo audit ---
+
+test("fake-ip-filter only references GoogleFCM_域 when module active (audit S1)", () => {
+  const without = defaultState();
+  without.clash.activeModules = ["Telegram"];
+  const yamlWithout = renderClashConfig(without, { baseUrl: "https://k.example.com", token: "t" });
+  assert.ok(!yamlWithout.includes("RULE-SET:GoogleFCM_域"));
+  assert.ok(!yamlWithout.includes("global-client-fingerprint"));
+
+  const withGcm = defaultState();
+  withGcm.clash.activeModules = ["GoogleFCM"];
+  const yamlWith = renderClashConfig(withGcm, { baseUrl: "https://k.example.com", token: "t" });
+  assert.ok(yamlWith.includes("RULE-SET:GoogleFCM_域"));
+});
+
+test("rendered clash config parses as YAML even with hostile group names (audit S2)", async () => {
+  const { load } = await import("js-yaml");
+  const state = defaultState();
+  state.clash.customProxyRules = [
+    { id: "r1", name: "bad:name #hash,comma", icon: 'x"y', content: "example.com\n" },
+  ];
+  const yaml = renderClashConfig(state, { baseUrl: "https://k.example.com", token: "t" });
+  const parsed = load(yaml) as any;
+  assert.ok(parsed["proxy-groups"]);
+  assert.ok(parsed["rule-providers"]);
+  const names = parsed["proxy-groups"].map((g: any) => g.name);
+  assert.ok(names.some((n: string) => n.includes("bad_name")));
+  assert.ok(!yaml.includes("bad:name"));
+});
+
+test("port-0 outbound nodes are dropped from buckets (audit M1)", () => {
+  const state = defaultState();
+  state.customNodes.push({
+    id: "c0", link: `ss://${b64EncodeText("aes-256-gcm:pw")}@h.example.com#NoPort`,
+    name: "NoPort", protocol: "ss", routingType: 1, createdAt: "2026-01-01T00:00:00.000Z",
+  });
+  const proxies = buildClashProxies(state, new Map(), 1);
+  assert.equal(proxies.length, 1);
+  assert.match(proxies[0].name, /无中转/);
+});
+
+test("subscription userinfo uses traffic map when provided (audit M2)", async () => {
+  const { subscriptionUserinfo } = await import("../src/lib/subscription.js");
+  const state = defaultState();
+  const managed = ensureManagedNode(state, "u1");
+  managed.role = 1;
+  const traffic = new Map([["u1", { up: 100, down: 200, limit: 1000 }]]);
+  assert.equal(subscriptionUserinfo(state, new Map(), traffic), "upload=100; download=200; total=1000");
+});
+
+test("parseCustomRules drops comments and invalid IP literals (audit L5)", () => {
+  const out = parseCustomRules("# comment\n999.1.1.1\nexample.com\n*.foo.example.org\n");
+  assert.equal(out, "DOMAIN-SUFFIX,example.com\nDOMAIN-SUFFIX,foo.example.org");
+});
+
+test("SS rename preserves base64 padding instead of %3D (audit L3)", () => {
+  const auth = b64EncodeText("aes-256-gcm:p");
+  const renamed = renameNodeLink(`ss://${auth}@h.example.com:8388#old`, "New Name");
+  assert.ok(!renamed.includes("%3D"));
+  assert.equal(parseLinkToClashNode(renamed)?.name, "New Name");
+  assert.equal(parseLinkToClashNode(renamed)?.password, "p");
 });

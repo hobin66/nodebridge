@@ -77,6 +77,17 @@ npm run dev         # 热更新（需 komari.local.json 填面板地址与管理
 | `src/lib/state.ts` | 插件状态模型（对应 nodectl SQLite 子集） | `internal/database/database.go` |
 | `src/plugin.ts` | 路由、管理 API、定时同步、状态持久化 | — |
 
+## 客户端兼容性说明（实测）
+
+用 sing-box 官方二进制对 17 种协议逐项做了 `check` 与回环实连，全部可用。注意 Mihomo 系客户端
+**原生导入分享链接**时，其内置转换器会丢弃 TUIC / VMess+TLS / VLESS+TLS 链接的 insecure 类参数，
+导致这几类自签节点在 Mihomo 里证书校验失败（链接参数怎么写都绕不过去，是转换器侧限制）。
+
+- Clash/Mihomo 用户：请使用本插件生成的 **Clash YAML 订阅**（`/nodebridge/sub/clash`），
+  其中 `skip-cert-verify` 已正确映射，不要用「原始链接导入」聚合自签节点。
+- sing-box / v2rayN 系客户端：V2Ray Base64 订阅与原始链接均可直接使用。
+- 落地节点经中转拨号（dialer-proxy）：UDP 系落地协议（HY2/TUIC/Reality 等）经 TCP 型中转时可用性不保证，落地优先选 SS/VMess/Trojan。
+
 ## 不做什么（与 nodectl 的差异）
 
 - 机场批量测速（依赖 Mihomo 内核）、Cloudflare Tunnel/优选 IP、Telegram 机器人：不移植。

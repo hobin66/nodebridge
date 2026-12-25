@@ -22,6 +22,10 @@ export interface ManagedNode {
   ipMode: number;
   /** Protocols excluded from subscriptions despite being enabled on the node. */
   disabledLinks: string[];
+  /** Last Komari-reported IPs, used as subscription fallback when the live
+   *  client record temporarily lacks an address. */
+  lastIpv4?: string;
+  lastIpv6?: string;
   sortIndex: number;
   deployed?: {
     binaryVersion?: string;
@@ -204,6 +208,8 @@ export function normalizeState(raw: unknown): NodeBridgeState {
         content: String(r.content ?? ""),
       })).filter((r) => r.id && r.name);
     }
+    state.clash.customModules = dedupeByName(state.clash.customModules);
+    state.clash.customProxyRules = dedupeByName(state.clash.customProxyRules);
     if (typeof clash.customDirectRaw === "string") state.clash.customDirectRaw = clash.customDirectRaw;
     if (typeof clash.customDirectIcon === "string" && clash.customDirectIcon) state.clash.customDirectIcon = clash.customDirectIcon;
   }
@@ -229,6 +235,15 @@ function num(v: unknown): number {
 function strOrUndef(v: unknown): string | undefined {
   return typeof v === "string" && v ? v : undefined;
 }
+function dedupeByName<T extends { name: string }>(items: T[]): T[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    if (seen.has(item.name)) return false;
+    seen.add(item.name);
+    return true;
+  });
+}
+
 function routingType(v: unknown): RoutingType {
   const n = num(v);
   return n === 1 || n === 2 ? n : 0;
@@ -279,6 +294,8 @@ function normalizeManagedNode(uuid: string, value: unknown): ManagedNode | null 
     disabledLinks: Array.isArray(value.disabledLinks)
       ? value.disabledLinks.filter((x): x is string => typeof x === "string")
       : [],
+    lastIpv4: strOrUndef(value.lastIpv4),
+    lastIpv6: strOrUndef(value.lastIpv6),
     sortIndex: num(value.sortIndex),
     deployed: isRecord(value.deployed)
       ? {
