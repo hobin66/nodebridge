@@ -374,7 +374,7 @@ rule-providers:
     L.push(`  ${yamlDQ(`${pn}_自定义分流`)}:
     <<: *Classical
     interval: ${rulesInterval}
-    url: "${baseUrl}/nodebridge/sub/rules/proxy/${p.id}?token=${token}"
+    url: "${baseUrl}/nodebridge/sub/rules/proxy?id=${p.id}&token=${token}"
     path: ./rules/${pn}_Custom.list
 `);
   }

@@ -3,6 +3,7 @@ import type {
   PluginResponse,
   PluginServer,
 } from "@komari-monitor/plugin-sdk";
+import { definePlugin } from "@komari-monitor/plugin-sdk";
 import {
   generateSingboxConfig,
   needsSelfSignedCert,
@@ -53,7 +54,7 @@ const server = globalThis.require("server") as PluginServer;
 type DynCall = (method: string, params?: unknown) => Promise<any>;
 const dynCall = server.call as unknown as DynCall;
 
-const VERSION = "0.4.0";
+const VERSION = "0.4.1";
 // bump on state shape changes
 const STATE_FILE = "state.json";
 
@@ -520,7 +521,7 @@ try {
     await handleProxyRules(req, res, match ? decodeURIComponent(match[1]) : "");
   });
 } catch (error) {
-  console.warn("[nodebridge] wildcard proxy-rules route unavailable:", error);
+  console.warn("[nodebridge] wildcard proxy-rules route unavailable:", errText(error));
 }
 
 // ---------------------------------------------------------------------------
@@ -1085,7 +1086,7 @@ server.registerRPC("plugin:nodebridgeHealth", () => ({
 
 let airportCronCursor = 0;
 
-server.cron("@every 30m", async () => {
+async function syncAllAirportsCron(): Promise<void> {
   const subs = [...state.airportSubs];
   if (subs.length === 0) return;
   // Stay comfortably inside the plugin execution timeout; rotate the start
@@ -1105,6 +1106,20 @@ server.cron("@every 30m", async () => {
     }
   }
   airportCronCursor = (start + processed) % subs.length;
+}
+
+// server.cron MUST be registered from load(), not at script top level:
+// during initial script evaluation the manager has not assigned the
+// instance runtime yet, and cron registration fails with
+// 'plugin "nodebridge" runtime is not ready'.
+definePlugin({
+  load() {
+    try {
+      server.cron("@every 30m", syncAllAirportsCron);
+    } catch (error) {
+      console.warn("[nodebridge] cron registration failed (airport auto-sync disabled):", errText(error));
+    }
+  },
 });
 
 console.log(`[nodebridge] loaded v${VERSION}, storageOk=${storageOk}`);

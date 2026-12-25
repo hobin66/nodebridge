@@ -1,6 +1,6 @@
 {
   "name": "komari-plugin-nodebridge",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "hobin66",
   "private": true,
   "description": "Nodebridge Komari 插件",
